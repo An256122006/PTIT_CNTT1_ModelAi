@@ -42,7 +42,7 @@ async def list_models(
     mapped_ollama_tags: Set[str] = set()
     mapped_upstream_ids: Set[str] = set()
 
-    # 1. Configured aliases from config/models.yaml (ordered strongest -> weakest)
+    # 1. Configured aliases from config/models.yaml (ordered fastest -> slowest)
     for rank, alias in enumerate(model_router.configured_aliases(), start=1):
         installed: bool | None = None
         if alias.backend == "ollama":
@@ -133,10 +133,10 @@ async def list_models_text(
     request: Request,
     _: str = Depends(require_api_key),
 ) -> PlainTextResponse:
-    """Compact plain-text list of enabled models ordered strongest -> weakest."""
+    """Compact plain-text list of enabled models ordered fastest -> slowest."""
     model_router: ModelRouter = request.app.state.model_router
     aliases = model_router.configured_aliases()
-    lines = [f"# Models (strongest -> weakest) | default: {model_router.default_model}"]
+    lines = [f"# Models (fastest -> slowest) | default: {model_router.default_model}"]
     for rank, alias in enumerate(aliases, start=1):
         short_names = [str(rank)]
         for s in alias.aliases:

@@ -124,16 +124,24 @@ class InferenceClient:
         self,
         resolved: ResolvedModel,
         payload: Dict[str, Any],
+        timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Forward a non-streaming chat completion request."""
         url = _chat_completions_url(resolved.backend)
         upstream_payload = {**payload, "model": resolved.upstream_model, "stream": False}
-        try:
-            response = await self.http.post(
-                url,
-                json=upstream_payload,
-                headers=_upstream_headers(resolved.backend),
+        req_kwargs: Dict[str, Any] = {
+            "json": upstream_payload,
+            "headers": _upstream_headers(resolved.backend),
+        }
+        if timeout is not None and timeout > 0:
+            req_kwargs["timeout"] = httpx.Timeout(
+                connect=min(10.0, timeout),
+                read=timeout,
+                write=30.0,
+                pool=10.0,
             )
+        try:
+            response = await self.http.post(url, **req_kwargs)
         except httpx.TimeoutException as exc:
             raise GatewayAPIError(
                 message=f"Backend '{resolved.backend_name}' timed out while generating response.",

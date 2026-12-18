@@ -73,7 +73,7 @@ class ModelAliasConfig(BaseModel):
 class ModelsFileConfig(BaseModel):
     """Schema of config/models.yaml."""
 
-    default_model: str = "kimi-k3.1-pro"
+    default_model: str = "gemini-3.5-flash-lite"
     backends: Dict[str, BackendConfig] = Field(default_factory=dict)
     models: List[ModelAliasConfig] = Field(default_factory=list)
 
@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     vllm_api_key: str = ""
 
     request_timeout_seconds: float = 300.0
+    fallback_attempt_timeout_seconds: float = 15.0
     connect_timeout_seconds: float = 10.0
 
     def parsed_api_keys(self) -> List[str]:

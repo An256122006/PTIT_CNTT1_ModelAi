@@ -48,7 +48,7 @@ _ai_is_model_token() {
   local tok="$1"
   case "$tok" in
     @*|*/*) return 0 ;;
-    pro|kimi|neon|carbon|argon|hydrogen|ds|deepseek|glm|fast|flash|gemma31|gemma26|lite) return 0 ;;
+    pro|kimi|neon|carbon|argon|hydrogen|ds|deepseek|glm|fast|flash|gemma31|gemma26|lite|lite31) return 0 ;;
     kimi-*|gemini-*|gemma-*|deepseek-*|glm-*|qwen*|llama*|vllm-*) return 0 ;;
   esac
   [[ "$tok" =~ ^[0-9]+$ ]]
@@ -63,10 +63,10 @@ ai() {
   if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     cat <<'USAGE'
 Cách dùng lệnh ai:
-  ai <câu hỏi>              Hỏi model mạnh nhất mặc định (#1)
-  ai <alias|số> <câu hỏi>   Chọn model theo alias (pro, neon, ds, fast, lite) hoặc số (1, 2, ...)
+  ai <câu hỏi>              Hỏi model nhanh nhất mặc định (#1: lite)
+  ai <alias|số> <câu hỏi>   Chọn model theo alias (lite, lite31, fast, ds, pro...) hoặc số (1, 2, ...)
   ai @<model> <câu hỏi>     Ép chọn bất kỳ tên model nào
-  ai -m                     Xem danh sách model xếp từ mạnh -> yếu
+  ai -m                     Xem danh sách model xếp từ nhanh -> chậm
   echo "..." | ai [model]   Đọc câu hỏi từ stdin
 USAGE
     return 0

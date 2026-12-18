@@ -85,7 +85,12 @@ async def chat_completions(
                     },
                 )
 
-            result = await client.chat_completion(candidate, payload)
+            attempt_timeout = (
+                settings.fallback_attempt_timeout_seconds
+                if idx + 1 < len(chain) and settings.fallback_attempt_timeout_seconds > 0
+                else None
+            )
+            result = await client.chat_completion(candidate, payload, timeout=attempt_timeout)
             return JSONResponse(content=result, headers=extra_headers)
         except GatewayAPIError as exc:
             last_error = exc
@@ -139,8 +144,13 @@ async def simple_ask(
         if body.max_tokens is not None:
             payload["max_tokens"] = body.max_tokens
 
+        attempt_timeout = (
+            settings.fallback_attempt_timeout_seconds
+            if idx + 1 < len(chain) and settings.fallback_attempt_timeout_seconds > 0
+            else None
+        )
         try:
-            result = await client.chat_completion(candidate, payload)
+            result = await client.chat_completion(candidate, payload, timeout=attempt_timeout)
             chosen = candidate
             break
         except GatewayAPIError as exc:
@@ -224,8 +234,13 @@ async def _run_quick_question(
             "messages": _inject_default_system_prompt(base_messages, candidate),
             "stream": False,
         }
+        attempt_timeout = (
+            settings.fallback_attempt_timeout_seconds
+            if idx + 1 < len(chain) and settings.fallback_attempt_timeout_seconds > 0
+            else None
+        )
         try:
-            result = await client.chat_completion(candidate, payload)
+            result = await client.chat_completion(candidate, payload, timeout=attempt_timeout)
             chosen = candidate
             break
         except GatewayAPIError as exc:

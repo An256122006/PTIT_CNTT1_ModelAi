@@ -460,7 +460,7 @@ def test_real_models_yaml_loads_and_expands_env():
         vllm_enabled=False,
     )
     cfg = load_models_config(settings)
-    assert cfg.default_model == "kimi-k3.1-pro"
+    assert cfg.default_model == "gemini-3.5-flash-lite"
     assert cfg.backends["nvidia_kimi"].enabled is True
     assert cfg.backends["nvidia_kimi"].api_key == "nvapi-kimi-fake"
     assert cfg.backends["nvidia_kimi"].discover_models is False
@@ -477,20 +477,21 @@ def test_real_models_yaml_loads_and_expands_env():
     assert cfg.backends["vllm"].enabled is False
     alias_ids = [m.id for m in cfg.models]
     expected_cloud_order = [
-        "kimi-k3.1-pro",
-        "gemini-4-neon",
-        "gemini-4-carbon",
-        "gemini-4-argon",
-        "gemini-4-hydrogen",
-        "deepseek-v4.1-flash-free",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "glm-5.3-flash",
         "gemini-3.5-flash",
-        "gemma-4-31b-it",
+        "deepseek-v4.1-flash-free",
         "gemma-4-26b-a4b-it",
-        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemma-4-31b-it",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "kimi-k3.1-pro",
     ]
     assert alias_ids[: len(expected_cloud_order)] == expected_cloud_order
-    assert {"deepseek-r1-8b", "llama3.1-8b", "qwen2.5-7b", "gemma3-4b"}.issubset(set(alias_ids))
+    assert {"gemma3-4b", "qwen2.5-7b", "llama3.1-8b", "deepseek-r1-8b"}.issubset(set(alias_ids))
 
     disabled_opencode = load_models_config(
         Settings(
@@ -1057,7 +1058,7 @@ async def test_short_curl_basic_auth_path_model_rank_and_models_text():
             m_resp = await ac.get("/m", auth=("", "sk-short"))
             assert m_resp.status_code == 200
             lines = m_resp.text.strip().splitlines()
-            assert "strongest -> weakest" in lines[0]
+            assert "fastest -> slowest" in lines[0]
             assert "1. kimi-k3.1-pro [1, pro, kimi]" in lines[1]
             assert "2. deepseek-v4.1-flash-free [2, ds, deepseek]" in lines[2]
             assert "3. glm-5.3-flash [3, glm, fast]" in lines[3]

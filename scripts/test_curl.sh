@@ -7,7 +7,7 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://127.0.0.1:8000}"
 API_KEY="${API_KEY:-sk-change-me-key-1}"
-MODEL="${MODEL:-kimi-k3.1-pro}"
+MODEL="${MODEL:-gemini-3.5-flash-lite}"
 
 echo "=== 1. Health Check ==="
 curl -sS "${BASE_URL}/health"
