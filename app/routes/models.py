@@ -89,6 +89,8 @@ async def list_models(
     for backend_name, backend_cfg in enabled.items():
         if backend_cfg.type not in ("openai", "gemini"):
             continue
+        if not backend_cfg.discover_models:
+            continue
         if backend_cfg.type == "gemini" and not settings.allow_dynamic_gemini_models:
             continue
         for item in await client.list_openai_models(backend_cfg):

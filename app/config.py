@@ -36,12 +36,13 @@ def _expand_env_vars(value: str, fallback: Optional[Dict[str, str]] = None) -> s
 
 
 class BackendConfig(BaseModel):
-    """Upstream inference backend definition (Gemini, Ollama, or OpenAI-compatible/vLLM)."""
+    """Upstream inference backend definition (Gemini, Ollama, or OpenAI-compatible/vLLM/NVIDIA)."""
 
     type: Literal["ollama", "openai", "gemini"] = "ollama"
     base_url: str
     api_key: str = ""
     enabled: bool = True
+    discover_models: bool = True
 
     @field_validator("base_url")
     @classmethod
@@ -53,16 +54,17 @@ class ModelAliasConfig(BaseModel):
     """Named model alias exposed through the gateway."""
 
     id: str
-    backend: str = "gemini"
+    backend: str = "nvidia_kimi"
     upstream_model: str
     description: str = ""
     default_system_prompt: str = ""
+    fallback_models: List[str] = Field(default_factory=list)
 
 
 class ModelsFileConfig(BaseModel):
     """Schema of config/models.yaml."""
 
-    default_model: str = "gemini-4-neon"
+    default_model: str = "kimi-k3.1-pro"
     backends: Dict[str, BackendConfig] = Field(default_factory=dict)
     models: List[ModelAliasConfig] = Field(default_factory=list)
 
@@ -91,6 +93,14 @@ class Settings(BaseSettings):
 
     # Routing & Upstreams
     models_config_path: str = "config/models.yaml"
+    auto_fallback: bool = True
+
+    # NVIDIA NIM API backends (independent API key per model)
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_kimi_enabled: bool = False
+    nvidia_kimi_api_key: str = ""
+    nvidia_glm_enabled: bool = False
+    nvidia_glm_api_key: str = ""
 
     # Google Gemini API (OpenAI-compatible endpoint)
     gemini_enabled: bool = True
@@ -118,7 +128,14 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def template_env(self) -> Dict[str, str]:
+        kimi_on = self.nvidia_kimi_enabled or bool(self.nvidia_kimi_api_key.strip())
+        glm_on = self.nvidia_glm_enabled or bool(self.nvidia_glm_api_key.strip())
         return {
+            "NVIDIA_BASE_URL": self.nvidia_base_url,
+            "NVIDIA_KIMI_ENABLED": "true" if kimi_on else "false",
+            "NVIDIA_KIMI_API_KEY": self.nvidia_kimi_api_key,
+            "NVIDIA_GLM_ENABLED": "true" if glm_on else "false",
+            "NVIDIA_GLM_API_KEY": self.nvidia_glm_api_key,
             "GEMINI_ENABLED": "true" if self.gemini_enabled else "false",
             "GEMINI_BASE_URL": self.gemini_base_url,
             "GEMINI_API_KEY": self.gemini_api_key,

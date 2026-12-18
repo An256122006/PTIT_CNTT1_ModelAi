@@ -19,6 +19,7 @@ class ResolvedModel:
     upstream_model: str
     default_system_prompt: str = ""
     description: str = ""
+    fallback_models: tuple[str, ...] = ()
 
 
 class ModelRouter:
@@ -72,6 +73,7 @@ class ModelRouter:
                 upstream_model=alias.upstream_model,
                 default_system_prompt=alias.default_system_prompt,
                 description=alias.description,
+                fallback_models=tuple(alias.fallback_models),
             )
 
         # 2. Explicit backend prefix syntax: "backend/model_name", e.g. "gemini/gemini-4-neon"
@@ -133,3 +135,26 @@ class ModelRouter:
             error_type="invalid_request_error",
             code="model_not_found",
         )
+
+    def resolve_chain(
+        self,
+        model_name: Optional[str],
+        allow_fallback: bool = True,
+    ) -> List[ResolvedModel]:
+        """Resolve primary model plus any enabled fallback models in order."""
+        primary = self.resolve(model_name)
+        chain: List[ResolvedModel] = [primary]
+        if not allow_fallback or not primary.fallback_models:
+            return chain
+
+        seen = {(primary.backend_name, primary.upstream_model)}
+        for fb_id in primary.fallback_models:
+            try:
+                candidate = self.resolve(fb_id)
+            except GatewayAPIError:
+                continue
+            key = (candidate.backend_name, candidate.upstream_model)
+            if key not in seen:
+                seen.add(key)
+                chain.append(candidate)
+        return chain

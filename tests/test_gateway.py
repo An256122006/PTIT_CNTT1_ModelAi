@@ -450,6 +450,8 @@ def test_real_models_yaml_loads_and_expands_env():
 
     settings = Settings(
         models_config_path="config/models.yaml",
+        nvidia_kimi_api_key="nvapi-kimi-fake",
+        nvidia_glm_api_key="nvapi-glm-fake",
         gemini_enabled=True,
         gemini_api_key="test-gemini-key",
         ollama_enabled=False,
@@ -457,7 +459,12 @@ def test_real_models_yaml_loads_and_expands_env():
         vllm_enabled=False,
     )
     cfg = load_models_config(settings)
-    assert cfg.default_model == "gemini-4-neon"
+    assert cfg.default_model == "kimi-k3.1-pro"
+    assert cfg.backends["nvidia_kimi"].enabled is True
+    assert cfg.backends["nvidia_kimi"].api_key == "nvapi-kimi-fake"
+    assert cfg.backends["nvidia_kimi"].discover_models is False
+    assert cfg.backends["nvidia_glm"].enabled is True
+    assert cfg.backends["nvidia_glm"].api_key == "nvapi-glm-fake"
     assert cfg.backends["gemini"].enabled is True
     assert cfg.backends["gemini"].api_key == "test-gemini-key"
     assert cfg.backends["ollama"].base_url == "http://custom-ollama:11434"
@@ -465,12 +472,170 @@ def test_real_models_yaml_loads_and_expands_env():
     assert cfg.backends["vllm"].enabled is False
     alias_ids = {m.id for m in cfg.models}
     assert {
+        "kimi-k3.1-pro",
+        "glm-5.3-flash",
         "gemini-4-neon",
         "gemini-4-carbon",
         "gemini-4-hydrogen",
         "gemma-4-31b-it",
         "qwen2.5-7b",
     }.issubset(alias_ids)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_nvidia_kimi_and_glm_independent_keys_and_fallback():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    nv_cfg = ModelsFileConfig(
+        default_model="kimi-k3.1-pro",
+        backends={
+            "nvidia_kimi": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-kimi-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "nvidia_glm": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-glm-test",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="kimi-k3.1-pro",
+                backend="nvidia_kimi",
+                upstream_model="moonshotai/kimi-k3.1-pro",
+                fallback_models=["glm-5.3-flash"],
+            ),
+            ModelAliasConfig(
+                id="glm-5.3-flash",
+                backend="nvidia_glm",
+                upstream_model="z-ai/glm-5.3-flash",
+                fallback_models=["kimi-k3.1-pro"],
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-client", auto_fallback=True, gemini_enabled=False, ollama_enabled=False)
+
+    route = respx.post("https://integrate.api.nvidia.com/v1/chat/completions").mock(
+        side_effect=[
+            # 1. Direct default call -> Kimi succeeds
+            httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-kimi",
+                    "model": "moonshotai/kimi-k3.1-pro",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": "Hello from Kimi K3.1 Pro",
+                                "reasoning_content": "Short thought",
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            ),
+            # 2. Direct full-ID call to z-ai/glm-5.3-flash -> GLM key used
+            httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-glm",
+                    "model": "z-ai/glm-5.3-flash",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "Hello from GLM"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            ),
+            # 3a. Kimi 503 overloaded -> triggers fallback to GLM
+            httpx.Response(
+                503,
+                json={"message": "queue max_wait_ms limit reached", "type": "Overloaded", "code": 503},
+            ),
+            # 3b. Fallback GLM succeeds
+            httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-glm-fb",
+                    "model": "z-ai/glm-5.3-flash",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "Fallback from GLM"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            ),
+            # 4. Kimi 503 with X-Disable-Fallback: true -> returns 503 directly
+            httpx.Response(
+                503,
+                json={"message": "queue max_wait_ms limit reached", "type": "Overloaded", "code": 503},
+            ),
+        ]
+    )
+
+    app = create_app(settings=settings, models_cfg=nv_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"Authorization": "Bearer sk-client"}
+
+            # 1. Default model uses Kimi key and exposes reasoning in /v1/ask
+            r1 = await ac.post("/v1/ask", headers=h, json={"question": "Hi"})
+            assert r1.status_code == 200
+            assert r1.json()["model"] == "kimi-k3.1-pro"
+            assert r1.json()["backend"] == "nvidia_kimi"
+            assert r1.json()["answer"] == "Hello from Kimi K3.1 Pro"
+            assert r1.json()["reasoning"] == "Short thought"
+            assert route.calls[0].request.headers["Authorization"] == "Bearer nvapi-kimi-test"
+
+            # 2. Full upstream name z-ai/glm-5.3-flash uses GLM key
+            r2 = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={"model": "z-ai/glm-5.3-flash", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert r2.status_code == 200
+            assert r2.headers["X-Model-Backend"] == "nvidia_glm"
+            assert route.calls[1].request.headers["Authorization"] == "Bearer nvapi-glm-test"
+
+            # 3. Kimi 503 automatically falls back to GLM with transparency header
+            r3 = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={"model": "kimi-k3.1-pro", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert r3.status_code == 200
+            assert r3.headers["X-Fallback-From"] == "kimi-k3.1-pro"
+            assert r3.headers["X-Model-Backend"] == "nvidia_glm"
+            assert r3.headers["X-Upstream-Model"] == "z-ai/glm-5.3-flash"
+            assert r3.json()["choices"][0]["message"]["content"] == "Fallback from GLM"
+            assert route.calls[2].request.headers["Authorization"] == "Bearer nvapi-kimi-test"
+            assert route.calls[3].request.headers["Authorization"] == "Bearer nvapi-glm-test"
+
+            # 4. X-Disable-Fallback: true surfaces upstream 503 directly
+            r4 = await ac.post(
+                "/v1/chat/completions",
+                headers={**h, "X-Disable-Fallback": "true"},
+                json={"model": "kimi-k3.1-pro", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert r4.status_code == 503
+            assert r4.json()["error"]["code"] == "upstream_overloaded"
+            assert "queue max_wait_ms limit reached" in r4.json()["error"]["message"]
 
 
 @pytest.mark.asyncio

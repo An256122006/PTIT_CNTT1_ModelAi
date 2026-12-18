@@ -50,6 +50,8 @@ def _extract_error_message(response: httpx.Response, body_bytes: Optional[bytes]
                 return str(err["message"])
             if isinstance(err, str) and err:
                 return err
+            if data.get("message"):
+                return str(data["message"])
             if data.get("detail"):
                 return str(data["detail"])
     except Exception:
@@ -94,6 +96,14 @@ def _raise_for_upstream_error(
             status_code=status_code,
             error_type="invalid_request_error",
             code="upstream_client_error",
+        )
+
+    if status_code == 503:
+        raise GatewayAPIError(
+            message=f"Backend '{resolved.backend_name}' temporarily overloaded: {msg}",
+            status_code=503,
+            error_type="server_error",
+            code="upstream_overloaded",
         )
 
     raise GatewayAPIError(

@@ -1,15 +1,33 @@
 # Danh sách backend và alias các model AI chạy qua Multi-Model AI Gateway.
 # Bạn có thể chỉnh file này và restart service mà không cần sửa code Python.
 
-default_model: gemini-4-neon
+# Mặc định sử dụng model khỏe nhất: Kimi K3.1 Pro (moonshotai/kimi-k3.1-pro)
+default_model: kimi-k3.1-pro
 
 backends:
-  # Google Gemini API (OpenAI-compatible) — nhẹ, không tốn RAM/GPU trên EC2 t3.micro
+  # NVIDIA NIM — Kimi K3.1 Pro (API key riêng)
+  nvidia_kimi:
+    type: openai
+    base_url: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}"
+    api_key: "${NVIDIA_KIMI_API_KEY:-}"
+    enabled: "${NVIDIA_KIMI_ENABLED:-false}"
+    discover_models: false
+
+  # NVIDIA NIM — GLM 5.3 Flash (API key riêng)
+  nvidia_glm:
+    type: openai
+    base_url: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}"
+    api_key: "${NVIDIA_GLM_API_KEY:-}"
+    enabled: "${NVIDIA_GLM_ENABLED:-false}"
+    discover_models: false
+
+  # Google Gemini API (OpenAI-compatible)
   gemini:
     type: gemini
     base_url: "${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}"
     api_key: "${GEMINI_API_KEY:-}"
     enabled: "${GEMINI_ENABLED:-true}"
+    discover_models: true
 
   # Self-hosted Ollama — bật OLLAMA_ENABLED=true khi chạy trên VPS có GPU NVIDIA / Docker Compose
   ollama:
@@ -25,12 +43,35 @@ backends:
     enabled: "${VLLM_ENABLED:-false}"
 
 models:
+  # --- NVIDIA NIM models (hỗ trợ gọi bằng cả alias ngắn lẫn tên đầy đủ) ---
+  - id: kimi-k3.1-pro
+    backend: nvidia_kimi
+    upstream_model: moonshotai/kimi-k3.1-pro
+    description: "Kimi K3.1 Pro (NVIDIA NIM) - Model mạnh nhất mặc định cho suy luận, lập trình & hỏi đáp chuyên sâu"
+    default_system_prompt: ""
+    fallback_models:
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
+
+  - id: glm-5.3-flash
+    backend: nvidia_glm
+    upstream_model: z-ai/glm-5.3-flash
+    description: "GLM 5.3 Flash (NVIDIA NIM) - Phản hồi cực nhanh, hỗ trợ đa ngôn ngữ & tiếng Việt tốt"
+    default_system_prompt: ""
+    fallback_models:
+      - kimi-k3.1-pro
+      - gemini-3.5-flash-lite
+
   # --- Google Gemini & Gemma models (qua GEMINI_API_KEY) ---
   - id: gemini-4-neon
     backend: gemini
     upstream_model: gemini-4-neon
-    description: "Gemini 4 Neon - Model suy luận cao cấp mặc định"
+    description: "Gemini 4 Neon - Model suy luận cao cấp của Google"
     default_system_prompt: ""
+    fallback_models:
+      - kimi-k3.1-pro
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
 
   - id: gemini-4-carbon
     backend: gemini

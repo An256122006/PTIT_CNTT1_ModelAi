@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, Dict, List
 
@@ -10,10 +11,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.auth import GatewayAPIError, require_api_key
 from app.clients import InferenceClient
+from app.config import Settings
 from app.router import ModelRouter, ResolvedModel
 from app.schemas import ChatCompletionRequest, SimpleAskRequest, SimpleAskResponse
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["chat"])
+
+_FALLBACK_STATUS_CODES = {429, 502, 503, 504}
 
 
 def _inject_default_system_prompt(
@@ -28,40 +33,74 @@ def _inject_default_system_prompt(
     return [{"role": "system", "content": resolved.default_system_prompt}, *messages]
 
 
+def _should_allow_fallback(request: Request, settings: Settings) -> bool:
+    if not settings.auto_fallback:
+        return False
+    disable_hdr = (request.headers.get("X-Disable-Fallback") or "").strip().lower()
+    return disable_hdr not in ("1", "true", "yes")
+
+
 @router.post("/chat/completions", response_model=None)
 async def chat_completions(
     body: ChatCompletionRequest,
     request: Request,
     _: str = Depends(require_api_key),
 ):
-    """OpenAI-compatible chat completion endpoint supporting streaming (SSE) and multi-model routing."""
+    """OpenAI-compatible chat completion endpoint supporting streaming (SSE), multi-model routing, and fallback."""
+    settings: Settings = request.app.state.settings
     model_router: ModelRouter = request.app.state.model_router
     client: InferenceClient = request.app.state.inference_client
 
-    resolved = model_router.resolve(body.model)
-    payload = body.model_dump(exclude_none=True)
-    payload["messages"] = _inject_default_system_prompt(payload["messages"], resolved)
+    allow_fb = _should_allow_fallback(request, settings)
+    chain = model_router.resolve_chain(body.model, allow_fallback=allow_fb)
+    primary = chain[0]
+    base_payload = body.model_dump(exclude_none=True)
 
-    extra_headers = {
-        "X-Model-Backend": resolved.backend_name,
-        "X-Upstream-Model": resolved.upstream_model,
-    }
+    last_error: GatewayAPIError | None = None
+    for idx, candidate in enumerate(chain):
+        payload = {
+            **base_payload,
+            "messages": _inject_default_system_prompt(base_payload["messages"], candidate),
+        }
+        extra_headers = {
+            "X-Model-Backend": candidate.backend_name,
+            "X-Upstream-Model": candidate.upstream_model,
+        }
+        if idx > 0:
+            extra_headers["X-Fallback-From"] = primary.requested_id
 
-    if body.stream:
-        _, byte_stream = await client.open_chat_stream(resolved, payload)
-        return StreamingResponse(
-            byte_stream,
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-                **extra_headers,
-            },
-        )
+        try:
+            if body.stream:
+                _, byte_stream = await client.open_chat_stream(candidate, payload)
+                return StreamingResponse(
+                    byte_stream,
+                    media_type="text/event-stream",
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "Connection": "keep-alive",
+                        "X-Accel-Buffering": "no",
+                        **extra_headers,
+                    },
+                )
 
-    result = await client.chat_completion(resolved, payload)
-    return JSONResponse(content=result, headers=extra_headers)
+            result = await client.chat_completion(candidate, payload)
+            return JSONResponse(content=result, headers=extra_headers)
+        except GatewayAPIError as exc:
+            last_error = exc
+            has_next = idx + 1 < len(chain)
+            if has_next and exc.status_code in _FALLBACK_STATUS_CODES:
+                logger.warning(
+                    "Model '%s' (%s) returned %s; falling back to '%s'",
+                    candidate.requested_id,
+                    candidate.backend_name,
+                    exc.status_code,
+                    chain[idx + 1].requested_id,
+                )
+                continue
+            raise
+
+    assert last_error is not None
+    raise last_error
 
 
 @router.post("/ask", response_model=SimpleAskResponse)
@@ -71,27 +110,55 @@ async def simple_ask(
     _: str = Depends(require_api_key),
 ) -> SimpleAskResponse:
     """Simplified single-turn Q&A endpoint designed for quick curl commands."""
+    settings: Settings = request.app.state.settings
     model_router: ModelRouter = request.app.state.model_router
     client: InferenceClient = request.app.state.inference_client
 
-    resolved = model_router.resolve(body.model)
-    messages: List[Dict[str, Any]] = []
-    if body.system:
-        messages.append({"role": "system", "content": body.system})
-    messages.append({"role": "user", "content": body.question})
-    messages = _inject_default_system_prompt(messages, resolved)
+    allow_fb = _should_allow_fallback(request, settings)
+    chain = model_router.resolve_chain(body.model, allow_fallback=allow_fb)
 
-    payload: Dict[str, Any] = {
-        "messages": messages,
-        "stream": False,
-    }
-    if body.temperature is not None:
-        payload["temperature"] = body.temperature
-    if body.max_tokens is not None:
-        payload["max_tokens"] = body.max_tokens
+    base_messages: List[Dict[str, Any]] = []
+    if body.system:
+        base_messages.append({"role": "system", "content": body.system})
+    base_messages.append({"role": "user", "content": body.question})
 
     start = time.perf_counter()
-    result = await client.chat_completion(resolved, payload)
+    result: Dict[str, Any] | None = None
+    chosen: ResolvedModel = chain[0]
+    last_error: GatewayAPIError | None = None
+
+    for idx, candidate in enumerate(chain):
+        payload: Dict[str, Any] = {
+            "messages": _inject_default_system_prompt(base_messages, candidate),
+            "stream": False,
+        }
+        if body.temperature is not None:
+            payload["temperature"] = body.temperature
+        if body.max_tokens is not None:
+            payload["max_tokens"] = body.max_tokens
+
+        try:
+            result = await client.chat_completion(candidate, payload)
+            chosen = candidate
+            break
+        except GatewayAPIError as exc:
+            last_error = exc
+            has_next = idx + 1 < len(chain)
+            if has_next and exc.status_code in _FALLBACK_STATUS_CODES:
+                logger.warning(
+                    "/v1/ask model '%s' (%s) returned %s; falling back to '%s'",
+                    candidate.requested_id,
+                    candidate.backend_name,
+                    exc.status_code,
+                    chain[idx + 1].requested_id,
+                )
+                continue
+            raise
+
+    if result is None:
+        assert last_error is not None
+        raise last_error
+
     latency_ms = int((time.perf_counter() - start) * 1000)
 
     choices = result.get("choices") or []
@@ -105,11 +172,13 @@ async def simple_ask(
 
     message_obj = choices[0].get("message") or {}
     answer = message_obj.get("content") or ""
+    reasoning = message_obj.get("reasoning_content") or message_obj.get("reasoning")
 
     return SimpleAskResponse(
-        model=resolved.requested_id,
-        backend=resolved.backend_name,
+        model=chosen.requested_id,
+        backend=chosen.backend_name,
         answer=answer,
+        reasoning=reasoning,
         usage=result.get("usage"),
         latency_ms=latency_ms,
     )

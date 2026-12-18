@@ -1,6 +1,7 @@
 # Multi-Model AI Q&A Gateway (FastAPI + Gemini / Ollama / vLLM + CI/CD)
 
-Hệ thống API hỏi đáp AI đa model chuẩn **OpenAI API** gọi qua `curl`, hỗ trợ chạy song song cả:
+Hệ thống API hỏi đáp AI đa model chuẩn **OpenAI API** gọi qua `curl`, hỗ trợ chạy song song nhiều nhà cung cấp & model:
+- **NVIDIA NIM** (mặc định mạnh nhất: **`kimi-k3.1-pro`** / `moonshotai/kimi-k3.1-pro`, kèm **`glm-5.3-flash`** / `z-ai/glm-5.3-flash`, hỗ trợ mỗi model 1 API key riêng + tự động fallback khi 503/429).
 - **Google Gemini API** (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemma-4-31b-it`...) — siêu nhẹ (~70 MB RAM), chạy mượt ngay trên AWS EC2 Free Tier (1 GB RAM).
 - **Self-hosted Ollama / vLLM** (`qwen2.5:7b`, `llama3.1:8b`, `deepseek-r1:8b`, `gemma3:4b`...) — bật khi triển khai trên VPS có GPU NVIDIA bằng Docker Compose.
 
