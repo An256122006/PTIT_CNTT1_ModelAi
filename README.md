@@ -64,7 +64,7 @@ Vào **Repository → Settings → Secrets and variables → Actions → New rep
 
 | Secret | Giá trị |
 | :--- | :--- |
-| `EC2_HOST` | Public IP hoặc domain của EC2 (vd: `3.27.229.76`) |
+| `EC2_HOST` | Public IP hoặc domain của EC2 (vd: `52.65.124.206`) |
 | `EC2_USER` | `ubuntu` |
 | `EC2_SSH_KEY` | Private key SSH (tương ứng public key đã thêm vào `~/.ssh/authorized_keys` trên EC2) |
 
