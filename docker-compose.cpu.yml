@@ -1,0 +1,8 @@
+# Override file để chạy thử trên máy/VPS không có GPU NVIDIA:
+#   docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []

@@ -1,0 +1,34 @@
+# Mẫu cấu hình Nginx Reverse Proxy + SSE Streaming cho Multi-Model AI Gateway
+# 1. Copy lên VPS: sudo cp nginx/ai-gateway.conf.example /etc/nginx/sites-available/ai-gateway
+# 2. Thay `ai.example.com` bằng domain của bạn
+# 3. Kích hoạt & cấp SSL miễn phí:
+#      sudo ln -s /etc/nginx/sites-available/ai-gateway /etc/nginx/sites-enabled/
+#      sudo nginx -t && sudo systemctl reload nginx
+#      sudo certbot --nginx -d ai.example.com
+
+server {
+    listen 80;
+    server_name ai.example.com;
+
+    client_max_body_size 10m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Bắt buộc tắt buffering để curl streaming (stream: true) trả chữ theo thời gian thực
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+
+        # Timeout dài để model lớn suy luận hoặc admin pull model không bị 504
+        proxy_connect_timeout 30s;
+        proxy_send_timeout 300s;
+        proxy_read_timeout 300s;
+    }
+}

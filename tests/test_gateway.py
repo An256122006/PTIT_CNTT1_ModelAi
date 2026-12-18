@@ -1,0 +1,553 @@
+"""Unit and integration tests for the Multi-Model AI Gateway."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+import respx
+
+from app.config import ModelsFileConfig, Settings
+from app.main import create_app
+
+AUTH_HEADER = {"Authorization": "Bearer sk-test-1"}
+ADMIN_HEADER = {"Authorization": "Bearer sk-admin-secret"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_root_and_health_ok(client: httpx.AsyncClient):
+    respx.get("http://ollama.test:11434/api/version").mock(
+        return_value=httpx.Response(200, json={"version": "0.6.2"})
+    )
+    respx.get("http://vllm.test:8001/v1/models").mock(
+        return_value=httpx.Response(200, json={"object": "list", "data": []})
+    )
+
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert root_resp.json()["endpoints"]["chat_completions"] == "POST /v1/chat/completions"
+
+    health_resp = await client.get("/health")
+    assert health_resp.status_code == 200
+    body = health_resp.json()
+    assert body["status"] == "ok"
+    assert body["backends"]["ollama"]["version"] == "0.6.2"
+    assert body["backends"]["vllm"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_health_degraded_when_backend_down(client: httpx.AsyncClient):
+    respx.get("http://ollama.test:11434/api/version").mock(
+        side_effect=httpx.ConnectError("connection refused")
+    )
+    respx.get("http://vllm.test:8001/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+
+    resp = await client.get("/health")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["backends"]["ollama"]["status"] == "unreachable"
+
+
+@pytest.mark.asyncio
+async def test_auth_rejects_missing_or_wrong_key(client: httpx.AsyncClient):
+    r1 = await client.get("/v1/models")
+    assert r1.status_code == 401
+    assert r1.json()["error"]["code"] == "invalid_api_key"
+
+    r2 = await client.get("/v1/models", headers={"Authorization": "Bearer wrong-key"})
+    assert r2.status_code == 401
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_auth_accepts_x_api_key_header(client: httpx.AsyncClient):
+    respx.get("http://ollama.test:11434/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": []})
+    )
+    respx.get("http://vllm.test:8001/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+
+    resp = await client.get("/v1/models", headers={"X-API-Key": "sk-test-2"})
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_fail_closed_when_api_keys_empty(sample_models_cfg: ModelsFileConfig):
+    settings = Settings(api_keys="", allow_anonymous=False)
+    app = create_app(settings=settings, models_cfg=sample_models_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            resp = await ac.get("/v1/models")
+            assert resp.status_code == 503
+            assert resp.json()["error"]["code"] == "api_keys_not_configured"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_rate_limiting_enforced(sample_models_cfg: ModelsFileConfig):
+    settings = Settings(api_keys="sk-rl", rate_limit_rpm=2)
+    respx.get("http://ollama.test:11434/api/tags").mock(
+        return_value=httpx.Response(200, json={"models": []})
+    )
+    respx.get("http://vllm.test:8001/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+
+    app = create_app(settings=settings, models_cfg=sample_models_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"Authorization": "Bearer sk-rl"}
+            r1 = await ac.get("/v1/models", headers=h)
+            r2 = await ac.get("/v1/models", headers=h)
+            r3 = await ac.get("/v1/models", headers=h)
+
+            assert r1.status_code == 200
+            assert r1.headers["X-RateLimit-Remaining"] == "1"
+            assert r2.status_code == 200
+            assert r2.headers["X-RateLimit-Remaining"] == "0"
+            assert r3.status_code == 429
+            assert r3.json()["error"]["code"] == "rate_limit_exceeded"
+            assert int(r3.headers["Retry-After"]) >= 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_list_models_merges_aliases_and_installed(client: httpx.AsyncClient):
+    respx.get("http://ollama.test:11434/api/tags").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "models": [
+                    {"name": "qwen2.5:7b", "size": 4700000000},
+                    {"name": "mistral:7b", "size": 4100000000},
+                ]
+            },
+        )
+    )
+    respx.get("http://vllm.test:8001/v1/models").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "Qwen/Qwen2.5-7B-Instruct", "created": 1700000000},
+                    {"id": "meta-llama/Llama-3.1-8B-Instruct", "created": 1700000000},
+                ]
+            },
+        )
+    )
+
+    resp = await client.get("/v1/models", headers=AUTH_HEADER)
+    assert resp.status_code == 200
+    items = {m["id"]: m for m in resp.json()["data"]}
+
+    assert items["qwen2.5-7b"]["installed"] is True
+    assert items["deepseek-r1-8b"]["installed"] is False
+    assert "mistral:7b" in items
+    assert items["mistral:7b"]["owned_by"] == "ollama"
+    assert "vllm-qwen" in items
+    assert "Qwen/Qwen2.5-7B-Instruct" not in items  # deduplicated by alias
+    assert "meta-llama/Llama-3.1-8B-Instruct" in items
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_chat_completions_non_streaming_and_default_system_prompt(
+    client: httpx.AsyncClient,
+):
+    route = respx.post("http://ollama.test:11434/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-123",
+                "object": "chat.completion",
+                "created": 1700000000,
+                "model": "qwen2.5:7b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Xin chào!"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+    )
+
+    resp = await client.post(
+        "/v1/chat/completions",
+        headers=AUTH_HEADER,
+        json={
+            "model": "qwen2.5-7b",
+            "messages": [{"role": "user", "content": "Chào bạn"}],
+            "temperature": 0.5,
+        },
+    )
+
+    assert resp.status_code == 200
+    assert resp.headers["X-Model-Backend"] == "ollama"
+    assert resp.headers["X-Upstream-Model"] == "qwen2.5:7b"
+
+    sent_payload = json.loads(route.calls.last.request.content.decode("utf-8"))
+    assert sent_payload["model"] == "qwen2.5:7b"
+    assert sent_payload["messages"][0]["role"] == "system"
+    assert sent_payload["messages"][0]["content"] == "Always answer concisely."
+
+    body = resp.json()
+    assert body["model"] == "qwen2.5-7b"
+    assert body["choices"][0]["message"]["content"] == "Xin chào!"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_chat_completions_streaming_sse(client: httpx.AsyncClient):
+    sse_chunks = (
+        b'data: {"id":"1","choices":[{"delta":{"content":"Xin "}}]}\n\n'
+        b'data: {"id":"1","choices":[{"delta":{"content":"chao"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    respx.post("http://ollama.test:11434/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            content=sse_chunks,
+            headers={"Content-Type": "text/event-stream"},
+        )
+    )
+
+    resp = await client.post(
+        "/v1/chat/completions",
+        headers=AUTH_HEADER,
+        json={
+            "model": "deepseek-r1-8b",
+            "messages": [{"role": "user", "content": "Hi"}],
+            "stream": True,
+        },
+    )
+
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+    assert resp.headers["X-Accel-Buffering"] == "no"
+    assert b"Xin " in resp.content
+    assert b"[DONE]" in resp.content
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_streaming_upstream_404_returns_helpful_json_error(
+    client: httpx.AsyncClient,
+):
+    respx.post("http://ollama.test:11434/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            404,
+            json={"error": "model 'phi4:latest' not found"},
+        )
+    )
+
+    resp = await client.post(
+        "/v1/chat/completions",
+        headers=AUTH_HEADER,
+        json={
+            "model": "phi4:latest",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "stream": True,
+        },
+    )
+
+    assert resp.status_code == 404
+    err = resp.json()["error"]
+    assert err["code"] == "model_not_found"
+    assert "ollama pull phi4:latest" in err["message"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_routes_to_vllm_backend_with_upstream_api_key(client: httpx.AsyncClient):
+    route = respx.post("http://vllm.test:8001/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-vllm",
+                "object": "chat.completion",
+                "model": "Qwen/Qwen2.5-7B-Instruct",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Served by vLLM"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+    )
+
+    resp = await client.post(
+        "/v1/chat/completions",
+        headers=AUTH_HEADER,
+        json={
+            "model": "vllm-qwen",
+            "messages": [{"role": "user", "content": "Ping"}],
+        },
+    )
+
+    assert resp.status_code == 200
+    assert resp.headers["X-Model-Backend"] == "vllm"
+    assert route.calls.last.request.headers["Authorization"] == "Bearer vllm-secret"
+    assert resp.json()["choices"][0]["message"]["content"] == "Served by vLLM"
+
+
+@pytest.mark.asyncio
+async def test_strict_mode_blocks_unknown_model(sample_models_cfg: ModelsFileConfig):
+    settings = Settings(api_keys="sk-strict", allow_dynamic_ollama_models=False)
+    app = create_app(settings=settings, models_cfg=sample_models_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-strict"},
+                json={
+                    "model": "unlisted-model:7b",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                },
+            )
+            assert resp.status_code == 404
+            assert resp.json()["error"]["code"] == "model_not_found"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_simple_ask_endpoint(client: httpx.AsyncClient):
+    respx.post("http://ollama.test:11434/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-ask",
+                "model": "qwen2.5:7b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Hà Nội"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
+            },
+        )
+    )
+
+    resp = await client.post(
+        "/v1/ask",
+        headers=AUTH_HEADER,
+        json={"question": "Thủ đô Việt Nam là gì?"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model"] == "qwen2.5-7b"
+    assert body["backend"] == "ollama"
+    assert body["answer"] == "Hà Nội"
+    assert body["usage"]["total_tokens"] == 16
+    assert isinstance(body["latency_ms"], int)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_admin_endpoints(client: httpx.AsyncClient):
+    # Regular client API key must be rejected on /admin/*
+    denied = await client.get("/admin/models/running", headers=AUTH_HEADER)
+    assert denied.status_code == 401
+
+    respx.get("http://ollama.test:11434/api/ps").mock(
+        return_value=httpx.Response(
+            200,
+            json={"models": [{"name": "qwen2.5:7b", "size_vram": 5100000000}]},
+        )
+    )
+    respx.post("http://ollama.test:11434/api/pull").mock(
+        return_value=httpx.Response(200, json={"status": "success"})
+    )
+    respx.delete("http://ollama.test:11434/api/delete").mock(
+        return_value=httpx.Response(200, text="")
+    )
+
+    running = await client.get("/admin/models/running", headers=ADMIN_HEADER)
+    assert running.status_code == 200
+    assert running.json()["models"][0]["name"] == "qwen2.5:7b"
+
+    pulled = await client.post(
+        "/admin/models/pull",
+        headers=ADMIN_HEADER,
+        json={"model": "gemma3:4b", "stream": False},
+    )
+    assert pulled.status_code == 200
+    assert pulled.json()["result"]["status"] == "success"
+
+    deleted = await client.delete("/admin/models/gemma3:4b", headers=ADMIN_HEADER)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == "gemma3:4b"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_admin_pull_streaming_and_disabled(sample_models_cfg: ModelsFileConfig):
+    # When ADMIN_API_KEY is empty, admin endpoints return 403
+    disabled_app = create_app(
+        settings=Settings(api_keys="sk-1", admin_api_key=""),
+        models_cfg=sample_models_cfg,
+    )
+    async with disabled_app.router.lifespan_context(disabled_app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=disabled_app),
+            base_url="http://gateway.test",
+        ) as ac:
+            resp = await ac.get("/admin/models/running", headers=ADMIN_HEADER)
+            assert resp.status_code == 403
+            assert resp.json()["error"]["code"] == "admin_disabled"
+
+    # Streaming pull proxies NDJSON progress lines
+    respx.post("http://ollama.test:11434/api/pull").mock(
+        return_value=httpx.Response(
+            200,
+            content=b'{"status":"pulling manifest"}\n{"status":"success"}\n',
+            headers={"Content-Type": "application/x-ndjson"},
+        )
+    )
+    enabled_app = create_app(
+        settings=Settings(api_keys="sk-1", admin_api_key="sk-admin-secret"),
+        models_cfg=sample_models_cfg,
+    )
+    async with enabled_app.router.lifespan_context(enabled_app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=enabled_app),
+            base_url="http://gateway.test",
+        ) as ac:
+            resp = await ac.post(
+                "/admin/models/pull",
+                headers=ADMIN_HEADER,
+                json={"model": "qwen2.5:7b", "stream": True},
+            )
+            assert resp.status_code == 200
+            assert b"pulling manifest" in resp.content
+            assert b'"success"' in resp.content
+
+
+def test_real_models_yaml_loads_and_expands_env():
+    from app.config import load_models_config
+
+    settings = Settings(
+        models_config_path="config/models.yaml",
+        gemini_enabled=True,
+        gemini_api_key="test-gemini-key",
+        ollama_enabled=False,
+        ollama_base_url="http://custom-ollama:11434",
+        vllm_enabled=False,
+    )
+    cfg = load_models_config(settings)
+    assert cfg.default_model == "gemini-4-neon"
+    assert cfg.backends["gemini"].enabled is True
+    assert cfg.backends["gemini"].api_key == "test-gemini-key"
+    assert cfg.backends["ollama"].base_url == "http://custom-ollama:11434"
+    assert cfg.backends["ollama"].enabled is False
+    assert cfg.backends["vllm"].enabled is False
+    alias_ids = {m.id for m in cfg.models}
+    assert {
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemma-4-31b-it",
+        "qwen2.5-7b",
+    }.issubset(alias_ids)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_gemini_backend_routing_and_list_error_parsing():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    gemini_cfg = ModelsFileConfig(
+        default_model="gemini-4-neon",
+        backends={
+            "gemini": BackendConfig(
+                type="gemini",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="AQ.test-key",
+                enabled=True,
+            )
+        },
+        models=[
+            ModelAliasConfig(
+                id="gemini-4-neon",
+                backend="gemini",
+                upstream_model="gemini-4-neon",
+                description="Gemini 4 Neon",
+            )
+        ],
+    )
+    settings = Settings(api_keys="sk-client", gemini_enabled=True, ollama_enabled=False)
+
+    route = respx.post(
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    ).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-gem",
+                    "object": "chat.completion",
+                    "model": "gemini-4-neon",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "Hello from Neon!"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                },
+            ),
+            httpx.Response(
+                429,
+                json=[{"error": {"code": 429, "message": "Quota exceeded on free tier"}}],
+            ),
+        ]
+    )
+
+    app = create_app(settings=settings, models_cfg=gemini_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            ok = await ac.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-client"},
+                json={"messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert ok.status_code == 200
+            assert ok.headers["X-Model-Backend"] == "gemini"
+            assert ok.headers["X-Upstream-Model"] == "gemini-4-neon"
+            assert route.calls[0].request.headers["Authorization"] == "Bearer AQ.test-key"
+            assert ok.json()["choices"][0]["message"]["content"] == "Hello from Neon!"
+
+            rl = await ac.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-client"},
+                json={"model": "gemini-4-neon", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert rl.status_code == 429
+            assert rl.json()["error"]["code"] == "upstream_rate_limit"
+            assert "Quota exceeded on free tier" in rl.json()["error"]["message"]
+

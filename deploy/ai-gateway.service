@@ -1,0 +1,23 @@
+[Unit]
+Description=Multi-Model AI Q&A Gateway (FastAPI + Uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/modelAi
+EnvironmentFile=/opt/modelAi/.env
+ExecStart=/opt/modelAi/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+# Hardening & resource guardrails for small EC2 instances
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
