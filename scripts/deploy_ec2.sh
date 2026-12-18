@@ -10,12 +10,14 @@ SERVICE_NAME="ai-gateway"
 echo "==> [1/5] Kiểm tra Python venv tại ${APP_DIR}..."
 cd "${APP_DIR}"
 
-if [[ ! -d ".venv" ]]; then
-  if ! python3 -m venv --help >/dev/null 2>&1; then
+if [[ ! -x ".venv/bin/pip" ]]; then
+  rm -rf .venv
+  if ! python3 -m venv .venv 2>/dev/null; then
+    rm -rf .venv
     sudo apt-get update -y
     sudo apt-get install -y python3-venv python3-pip
+    python3 -m venv .venv
   fi
-  python3 -m venv .venv
 fi
 
 echo "==> [2/5] Cài đặt / cập nhật dependencies..."
