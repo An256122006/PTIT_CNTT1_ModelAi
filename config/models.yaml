@@ -43,8 +43,9 @@ backends:
     enabled: "${VLLM_ENABLED:-false}"
 
 models:
-  # --- NVIDIA NIM models (hỗ trợ gọi bằng cả alias ngắn lẫn tên đầy đủ) ---
+  # --- NVIDIA NIM models (hỗ trợ gọi bằng cả alias ngắn pro/fast lẫn tên đầy đủ) ---
   - id: kimi-k3.1-pro
+    aliases: [pro, kimi]
     backend: nvidia_kimi
     upstream_model: moonshotai/kimi-k3.1-pro
     description: "Kimi K3.1 Pro (NVIDIA NIM) - Model mạnh nhất mặc định cho suy luận, lập trình & hỏi đáp chuyên sâu"
@@ -54,6 +55,7 @@ models:
       - gemini-3.5-flash-lite
 
   - id: glm-5.3-flash
+    aliases: [fast, glm]
     backend: nvidia_glm
     upstream_model: z-ai/glm-5.3-flash
     description: "GLM 5.3 Flash (NVIDIA NIM) - Phản hồi cực nhanh, hỗ trợ đa ngôn ngữ & tiếng Việt tốt"
@@ -64,6 +66,7 @@ models:
 
   # --- Google Gemini & Gemma models (qua GEMINI_API_KEY) ---
   - id: gemini-4-neon
+    aliases: [neon]
     backend: gemini
     upstream_model: gemini-4-neon
     description: "Gemini 4 Neon - Model suy luận cao cấp của Google"
@@ -74,30 +77,35 @@ models:
       - gemini-3.5-flash-lite
 
   - id: gemini-4-carbon
+    aliases: [carbon]
     backend: gemini
     upstream_model: gemini-4-carbon
     description: "Gemini 4 Carbon - Model đa năng mạnh mẽ"
     default_system_prompt: ""
 
   - id: gemini-4-hydrogen
+    aliases: [hydrogen]
     backend: gemini
     upstream_model: gemini-4-hydrogen
     description: "Gemini 4 Hydrogen - Nhanh và tối ưu chi phí"
     default_system_prompt: ""
 
   - id: gemini-4-argon
+    aliases: [argon]
     backend: gemini
     upstream_model: gemini-4-argon
     description: "Gemini 4 Argon - Model dòng Gemini 4"
     default_system_prompt: ""
 
   - id: gemini-3.5-flash
+    aliases: [flash]
     backend: gemini
     upstream_model: gemini-3.5-flash
     description: "Gemini 3.5 Flash - Tốc độ cao cho hỏi đáp hàng ngày"
     default_system_prompt: ""
 
   - id: gemini-3.5-flash-lite
+    aliases: [lite]
     backend: gemini
     upstream_model: gemini-3.5-flash-lite
     description: "Gemini 3.5 Flash Lite - Siêu nhẹ, độ trễ rất thấp"

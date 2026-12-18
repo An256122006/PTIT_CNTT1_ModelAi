@@ -716,3 +716,80 @@ async def test_gemini_backend_routing_and_list_error_parsing():
             assert rl.json()["error"]["code"] == "upstream_rate_limit"
             assert "Quota exceeded on free tier" in rl.json()["error"]["message"]
 
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_quick_q_endpoint_and_short_aliases():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="kimi-k3.1-pro",
+        backends={
+            "nvidia_kimi": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-k",
+                enabled=True,
+                discover_models=False,
+            ),
+            "nvidia_glm": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-g",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="kimi-k3.1-pro",
+                aliases=["pro", "kimi"],
+                backend="nvidia_kimi",
+                upstream_model="moonshotai/kimi-k3.1-pro",
+                fallback_models=["glm-5.3-flash"],
+            ),
+            ModelAliasConfig(
+                id="glm-5.3-flash",
+                aliases=["fast", "glm"],
+                backend="nvidia_glm",
+                upstream_model="z-ai/glm-5.3-flash",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-quick", gemini_enabled=False, ollama_enabled=False)
+
+    respx.post("https://integrate.api.nvidia.com/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"role": "assistant", "content": "Ha Noi"}}],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"role": "assistant", "content": "Fast OK"}}],
+                },
+            ),
+        ]
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"X-API-Key": "sk-quick"}
+            r1 = await ac.post("/q", headers=h, content="Thu do VN la gi?")
+            assert r1.status_code == 200
+            assert r1.text == "Ha Noi\n"
+            assert r1.headers["X-Model-Backend"] == "nvidia_kimi"
+
+            r2 = await ac.get("/q", headers=h, params={"q": "Hi", "m": "fast"})
+            assert r2.status_code == 200
+            assert r2.text == "Fast OK\n"
+            assert r2.headers["X-Model-Backend"] == "nvidia_glm"
+            assert r2.headers["X-Upstream-Model"] == "z-ai/glm-5.3-flash"
+

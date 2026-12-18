@@ -28,9 +28,11 @@ class ModelRouter:
     def __init__(self, models_cfg: ModelsFileConfig, settings: Settings) -> None:
         self.models_cfg = models_cfg
         self.settings = settings
-        self._aliases: Dict[str, ModelAliasConfig] = {
-            m.id: m for m in models_cfg.models
-        }
+        self._aliases: Dict[str, ModelAliasConfig] = {}
+        for m in models_cfg.models:
+            self._aliases[m.id] = m
+            for short_name in m.aliases:
+                self._aliases[short_name] = m
         self._by_upstream: Dict[str, ModelAliasConfig] = {
             m.upstream_model: m for m in models_cfg.models
         }

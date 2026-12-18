@@ -62,6 +62,8 @@ async def list_models(
             "upstream_model": alias.upstream_model,
             "description": alias.description,
         }
+        if alias.aliases:
+            entry["aliases"] = alias.aliases
         if installed is not None:
             entry["installed"] = installed
         data.append(entry)

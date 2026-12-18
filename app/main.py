@@ -155,12 +155,14 @@ def create_app(
                 "list_models": "GET /v1/models",
                 "chat_completions": "POST /v1/chat/completions",
                 "simple_ask": "POST /v1/ask",
+                "quick_text": "POST /q (or GET /q?q=...&m=pro|fast|neon|lite)",
             },
         }
 
     app.include_router(health.router)
     app.include_router(models.router)
     app.include_router(chat.router)
+    app.include_router(chat.quick_router)
     app.include_router(admin.router)
 
     return app

@@ -54,6 +54,7 @@ class ModelAliasConfig(BaseModel):
     """Named model alias exposed through the gateway."""
 
     id: str
+    aliases: List[str] = Field(default_factory=list)
     backend: str = "nvidia_kimi"
     upstream_model: str
     description: str = ""
