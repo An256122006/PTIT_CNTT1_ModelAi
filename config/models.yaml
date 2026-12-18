@@ -21,6 +21,14 @@ backends:
     enabled: "${NVIDIA_GLM_ENABLED:-false}"
     discover_models: false
 
+  # OpenCode Inference API (OpenAI-compatible)
+  opencode:
+    type: openai
+    base_url: "${OPENCODE_BASE_URL:-https://opencode.ai/inference/openai/v1}"
+    api_key: "${OPENCODE_API_KEY:-}"
+    enabled: "${OPENCODE_ENABLED:-false}"
+    discover_models: false
+
   # Google Gemini API (OpenAI-compatible)
   gemini:
     type: gemini
@@ -42,115 +50,178 @@ backends:
     api_key: "${VLLM_API_KEY:-}"
     enabled: "${VLLM_ENABLED:-false}"
 
+# Danh sách model được sắp xếp từ MẠNH -> YẾU.
+# Bạn có thể gọi bằng ID đầy đủ, alias ngắn (pro, neon, ds, fast, lite...),
+# hoặc số thứ tự sức mạnh (1 = mạnh nhất đang bật, 2 = mạnh thứ 2, ...).
 models:
-  # --- NVIDIA NIM models (hỗ trợ gọi bằng cả alias ngắn pro/fast lẫn tên đầy đủ) ---
+  # === TIER 1: FLAGSHIP (Suy luận sâu, lập trình & tác vụ phức tạp nhất) ===
   - id: kimi-k3.1-pro
     aliases: [pro, kimi]
     backend: nvidia_kimi
     upstream_model: moonshotai/kimi-k3.1-pro
-    description: "Kimi K3.1 Pro (NVIDIA NIM) - Model mạnh nhất mặc định cho suy luận, lập trình & hỏi đáp chuyên sâu"
+    tier: flagship
+    description: "[Flagship] Kimi K3.1 Pro (NVIDIA NIM) - Mạnh nhất mặc định: suy luận sâu, lập trình & ngữ cảnh 1M token"
     default_system_prompt: ""
     fallback_models:
+      - gemini-4-neon
       - glm-5.3-flash
+      - deepseek-v4.1-flash-free
       - gemini-3.5-flash-lite
 
-  - id: glm-5.3-flash
-    aliases: [fast, glm]
-    backend: nvidia_glm
-    upstream_model: z-ai/glm-5.3-flash
-    description: "GLM 5.3 Flash (NVIDIA NIM) - Phản hồi cực nhanh, hỗ trợ đa ngôn ngữ & tiếng Việt tốt"
-    default_system_prompt: ""
-    fallback_models:
-      - kimi-k3.1-pro
-      - gemini-3.5-flash-lite
-
-  # --- Google Gemini & Gemma models (qua GEMINI_API_KEY) ---
   - id: gemini-4-neon
     aliases: [neon]
     backend: gemini
     upstream_model: gemini-4-neon
-    description: "Gemini 4 Neon - Model suy luận cao cấp của Google"
+    tier: flagship
+    description: "[Flagship] Gemini 4 Neon (Google) - Model suy luận cao cấp nhất dòng Gemini 4"
     default_system_prompt: ""
     fallback_models:
       - kimi-k3.1-pro
+      - gemini-4-carbon
       - glm-5.3-flash
+      - deepseek-v4.1-flash-free
       - gemini-3.5-flash-lite
 
+  # === TIER 2: STRONG (Đa năng mạnh mẽ dòng Gemini 4) ===
   - id: gemini-4-carbon
     aliases: [carbon]
     backend: gemini
     upstream_model: gemini-4-carbon
-    description: "Gemini 4 Carbon - Model đa năng mạnh mẽ"
+    tier: strong
+    description: "[Strong] Gemini 4 Carbon (Google) - Đa năng mạnh mẽ cho phân tích & viết code"
     default_system_prompt: ""
-
-  - id: gemini-4-hydrogen
-    aliases: [hydrogen]
-    backend: gemini
-    upstream_model: gemini-4-hydrogen
-    description: "Gemini 4 Hydrogen - Nhanh và tối ưu chi phí"
-    default_system_prompt: ""
+    fallback_models:
+      - gemini-4-argon
+      - kimi-k3.1-pro
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
 
   - id: gemini-4-argon
     aliases: [argon]
     backend: gemini
     upstream_model: gemini-4-argon
-    description: "Gemini 4 Argon - Model dòng Gemini 4"
+    tier: strong
+    description: "[Strong] Gemini 4 Argon (Google) - Suy luận & kỹ thuật phần mềm dòng Gemini 4"
     default_system_prompt: ""
+    fallback_models:
+      - gemini-4-hydrogen
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
+
+  - id: gemini-4-hydrogen
+    aliases: [hydrogen]
+    backend: gemini
+    upstream_model: gemini-4-hydrogen
+    tier: strong
+    description: "[Strong] Gemini 4 Hydrogen (Google) - Nhanh & tối ưu chi phí dòng Gemini 4"
+    default_system_prompt: ""
+    fallback_models:
+      - deepseek-v4.1-flash-free
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
+
+  # === TIER 3: BALANCED / FLASH (Nhanh, thông minh, phù hợp hỏi đáp & code nhanh) ===
+  - id: deepseek-v4.1-flash-free
+    aliases: [ds, deepseek]
+    backend: opencode
+    upstream_model: deepseek-v4.1-flash-free
+    tier: balanced
+    description: "[Balanced] DeepSeek V4.1 Flash Free (OpenCode) - Lập trình & tác vụ agent tốc độ cao"
+    default_system_prompt: ""
+    fallback_models:
+      - glm-5.3-flash
+      - kimi-k3.1-pro
+      - gemini-3.5-flash
+      - gemini-3.5-flash-lite
+
+  - id: glm-5.3-flash
+    aliases: [glm, fast]
+    backend: nvidia_glm
+    upstream_model: z-ai/glm-5.3-flash
+    tier: balanced
+    description: "[Fast] GLM 5.3 Flash (NVIDIA NIM) - Phản hồi cực nhanh, hỗ trợ tiếng Việt rất tốt"
+    default_system_prompt: ""
+    fallback_models:
+      - deepseek-v4.1-flash-free
+      - kimi-k3.1-pro
+      - gemini-3.5-flash
+      - gemini-3.5-flash-lite
 
   - id: gemini-3.5-flash
     aliases: [flash]
     backend: gemini
     upstream_model: gemini-3.5-flash
-    description: "Gemini 3.5 Flash - Tốc độ cao cho hỏi đáp hàng ngày"
+    tier: balanced
+    description: "[Fast] Gemini 3.5 Flash (Google) - Tốc độ cao cho hỏi đáp hàng ngày"
     default_system_prompt: ""
+    fallback_models:
+      - glm-5.3-flash
+      - gemini-3.5-flash-lite
+
+  # === TIER 4: LIGHT / LITE (Model mở & siêu nhẹ, độ trễ thấp nhất) ===
+  - id: gemma-4-31b-it
+    aliases: [gemma31]
+    backend: gemini
+    upstream_model: gemma-4-31b-it
+    tier: light
+    description: "[Light] Gemma 4 31B Instruct (Google) - Model mở 31B chất lượng cao"
+    default_system_prompt: ""
+    fallback_models:
+      - gemma-4-26b-a4b-it
+      - gemini-3.5-flash-lite
+
+  - id: gemma-4-26b-a4b-it
+    aliases: [gemma26]
+    backend: gemini
+    upstream_model: gemma-4-26b-a4b-it
+    tier: light
+    description: "[Light] Gemma 4 26B A4B Instruct (Google) - MoE tốc độ cao"
+    default_system_prompt: ""
+    fallback_models:
+      - gemini-3.5-flash-lite
 
   - id: gemini-3.5-flash-lite
     aliases: [lite]
     backend: gemini
     upstream_model: gemini-3.5-flash-lite
-    description: "Gemini 3.5 Flash Lite - Siêu nhẹ, độ trễ rất thấp"
+    tier: lite
+    description: "[Lite] Gemini 3.5 Flash Lite (Google) - Siêu nhẹ, độ trễ thấp nhất"
     default_system_prompt: ""
+    fallback_models:
+      - glm-5.3-flash
 
-  - id: gemma-4-31b-it
-    backend: gemini
-    upstream_model: gemma-4-31b-it
-    description: "Gemma 4 31B Instruct - Model mở của Google"
-    default_system_prompt: ""
-
-  - id: gemma-4-26b-a4b-it
-    backend: gemini
-    upstream_model: gemma-4-26b-a4b-it
-    description: "Gemma 4 26B A4B Instruct - MoE tốc độ cao"
-    default_system_prompt: ""
-
-  # --- Self-hosted Ollama models (chỉ xuất hiện khi OLLAMA_ENABLED=true) ---
-  - id: qwen2.5-7b
+  # === TIER 5: SELF-HOSTED GPU (Chỉ hiện khi bật OLLAMA_ENABLED / VLLM_ENABLED, mạnh -> yếu) ===
+  - id: deepseek-r1-8b
     backend: ollama
-    upstream_model: qwen2.5:7b
-    description: "Qwen 2.5 7B (Ollama GPU) - Hỗ trợ tiếng Việt rất tốt (~5GB VRAM)"
+    upstream_model: deepseek-r1:8b
+    tier: local
+    description: "[Local] DeepSeek R1 8B (Ollama GPU) - Chuyên suy luận và lập trình (~5.5GB VRAM)"
     default_system_prompt: ""
 
   - id: llama3.1-8b
     backend: ollama
     upstream_model: llama3.1:8b
-    description: "Llama 3.1 8B (Ollama GPU) - Mạnh tiếng Anh và hội thoại (~5.5GB VRAM)"
+    tier: local
+    description: "[Local] Llama 3.1 8B (Ollama GPU) - Mạnh tiếng Anh và hội thoại (~5.5GB VRAM)"
     default_system_prompt: ""
 
-  - id: deepseek-r1-8b
+  - id: vllm-qwen
+    backend: vllm
+    upstream_model: Qwen/Qwen2.5-7B-Instruct
+    tier: local
+    description: "[Local] Qwen 2.5 7B chạy trên vLLM (high-throughput GPU serving)"
+    default_system_prompt: ""
+
+  - id: qwen2.5-7b
     backend: ollama
-    upstream_model: deepseek-r1:8b
-    description: "DeepSeek R1 8B (Ollama GPU) - Chuyên suy luận và lập trình (~5.5GB VRAM)"
+    upstream_model: qwen2.5:7b
+    tier: local
+    description: "[Local] Qwen 2.5 7B (Ollama GPU) - Hỗ trợ tiếng Việt rất tốt (~5GB VRAM)"
     default_system_prompt: ""
 
   - id: gemma3-4b
     backend: ollama
     upstream_model: gemma3:4b
-    description: "Gemma 3 4B (Ollama GPU) - Rất nhẹ và nhanh (~3.5GB VRAM)"
-    default_system_prompt: ""
-
-  # --- Optional vLLM model (chỉ xuất hiện khi VLLM_ENABLED=true) ---
-  - id: vllm-qwen
-    backend: vllm
-    upstream_model: Qwen/Qwen2.5-7B-Instruct
-    description: "Qwen 2.5 7B chạy trên vLLM (high-throughput GPU serving)"
+    tier: local
+    description: "[Local Lite] Gemma 3 4B (Ollama GPU) - Rất nhẹ và nhanh (~3.5GB VRAM)"
     default_system_prompt: ""

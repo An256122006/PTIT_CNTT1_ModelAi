@@ -452,6 +452,7 @@ def test_real_models_yaml_loads_and_expands_env():
         models_config_path="config/models.yaml",
         nvidia_kimi_api_key="nvapi-kimi-fake",
         nvidia_glm_api_key="nvapi-glm-fake",
+        opencode_api_key="oc_sk_fake",
         gemini_enabled=True,
         gemini_api_key="test-gemini-key",
         ollama_enabled=False,
@@ -465,21 +466,40 @@ def test_real_models_yaml_loads_and_expands_env():
     assert cfg.backends["nvidia_kimi"].discover_models is False
     assert cfg.backends["nvidia_glm"].enabled is True
     assert cfg.backends["nvidia_glm"].api_key == "nvapi-glm-fake"
+    assert cfg.backends["opencode"].enabled is True
+    assert cfg.backends["opencode"].base_url == "https://opencode.ai/inference/openai/v1"
+    assert cfg.backends["opencode"].api_key == "oc_sk_fake"
+    assert cfg.backends["opencode"].discover_models is False
     assert cfg.backends["gemini"].enabled is True
     assert cfg.backends["gemini"].api_key == "test-gemini-key"
     assert cfg.backends["ollama"].base_url == "http://custom-ollama:11434"
     assert cfg.backends["ollama"].enabled is False
     assert cfg.backends["vllm"].enabled is False
-    alias_ids = {m.id for m in cfg.models}
-    assert {
+    alias_ids = [m.id for m in cfg.models]
+    expected_cloud_order = [
         "kimi-k3.1-pro",
-        "glm-5.3-flash",
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-4-argon",
         "gemini-4-hydrogen",
+        "deepseek-v4.1-flash-free",
+        "glm-5.3-flash",
+        "gemini-3.5-flash",
         "gemma-4-31b-it",
-        "qwen2.5-7b",
-    }.issubset(alias_ids)
+        "gemma-4-26b-a4b-it",
+        "gemini-3.5-flash-lite",
+    ]
+    assert alias_ids[: len(expected_cloud_order)] == expected_cloud_order
+    assert {"deepseek-r1-8b", "llama3.1-8b", "qwen2.5-7b", "gemma3-4b"}.issubset(set(alias_ids))
+
+    disabled_opencode = load_models_config(
+        Settings(
+            models_config_path="config/models.yaml",
+            opencode_enabled=False,
+            opencode_api_key="oc_sk_fake",
+        )
+    )
+    assert disabled_opencode.backends["opencode"].enabled is False
 
 
 @pytest.mark.asyncio
@@ -792,4 +812,299 @@ async def test_quick_q_endpoint_and_short_aliases():
             assert r2.text == "Fast OK\n"
             assert r2.headers["X-Model-Backend"] == "nvidia_glm"
             assert r2.headers["X-Upstream-Model"] == "z-ai/glm-5.3-flash"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_opencode_deepseek_routing_aliases_and_fallback():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    oc_cfg = ModelsFileConfig(
+        default_model="kimi-k3.1-pro",
+        backends={
+            "opencode": BackendConfig(
+                type="openai",
+                base_url="https://opencode.ai/inference/openai/v1",
+                api_key="oc_sk_test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "nvidia_kimi": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-k",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="deepseek-v4.1-flash-free",
+                aliases=["deepseek", "ds"],
+                backend="opencode",
+                upstream_model="deepseek-v4.1-flash-free",
+                fallback_models=["kimi-k3.1-pro"],
+            ),
+            ModelAliasConfig(
+                id="kimi-k3.1-pro",
+                aliases=["pro", "kimi"],
+                backend="nvidia_kimi",
+                upstream_model="moonshotai/kimi-k3.1-pro",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-oc", auto_fallback=True, gemini_enabled=False, ollama_enabled=False)
+
+    respx.get("https://opencode.ai/inference/openai/v1/models").mock(
+        return_value=httpx.Response(200, json={"object": "list", "data": [{"id": "deepseek-v4.1-flash-free"}]})
+    )
+    respx.get("https://integrate.api.nvidia.com/v1/models").mock(
+        return_value=httpx.Response(200, json={"object": "list", "data": []})
+    )
+
+    oc_route = respx.post("https://opencode.ai/inference/openai/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-ds-1",
+                    "model": "deepseek-v4.1-flash-free",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello from DeepSeek"}}],
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-ds-2",
+                    "model": "deepseek-v4.1-flash-free",
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Short alias OK"}}],
+                },
+            ),
+            httpx.Response(
+                429,
+                json={
+                    "type": "error",
+                    "error": {
+                        "type": "FreeUsageLimitError",
+                        "message": "Free usage limit reached.",
+                    },
+                },
+            ),
+            httpx.Response(
+                429,
+                json={
+                    "type": "error",
+                    "error": {
+                        "type": "FreeUsageLimitError",
+                        "message": "Free usage limit reached.",
+                    },
+                },
+            ),
+        ]
+    )
+    nv_route = respx.post("https://integrate.api.nvidia.com/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-kimi-fb",
+                "model": "moonshotai/kimi-k3.1-pro",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "Fallback Kimi"}}],
+            },
+        )
+    )
+
+    app = create_app(settings=settings, models_cfg=oc_cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"Authorization": "Bearer sk-oc"}
+
+            # 1. Health check verifies OpenCode /models
+            health = await ac.get("/health")
+            assert health.status_code == 200
+            assert health.json()["backends"]["opencode"]["status"] == "ok"
+            assert health.json()["backends"]["opencode"]["available_models"] == 1
+
+            # 2. Direct model call sends Bearer token and routes to OpenCode
+            r1 = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={
+                    "model": "deepseek-v4.1-flash-free",
+                    "messages": [{"role": "user", "content": "Hi"}],
+                },
+            )
+            assert r1.status_code == 200
+            assert r1.headers["X-Model-Backend"] == "opencode"
+            assert r1.headers["X-Upstream-Model"] == "deepseek-v4.1-flash-free"
+            assert oc_route.calls[0].request.headers["Authorization"] == "Bearer oc_sk_test"
+            assert r1.json()["choices"][0]["message"]["content"] == "Hello from DeepSeek"
+
+            # 3. Quick /q short alias (ds)
+            r2 = await ac.get("/q", headers=h, params={"q": "Ping", "m": "ds"})
+            assert r2.status_code == 200
+            assert r2.text == "Short alias OK\n"
+            assert r2.headers["X-Model-Backend"] == "opencode"
+
+            # 4. 429 on OpenCode falls back automatically to Kimi
+            r3 = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={"model": "deepseek", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert r3.status_code == 200
+            assert r3.headers["X-Fallback-From"] == "deepseek"
+            assert r3.headers["X-Model-Backend"] == "nvidia_kimi"
+            assert r3.json()["choices"][0]["message"]["content"] == "Fallback Kimi"
+            assert nv_route.call_count == 1
+
+            # 5. X-Disable-Fallback: true surfaces 429 FreeUsageLimitError directly
+            r4 = await ac.post(
+                "/v1/chat/completions",
+                headers={**h, "X-Disable-Fallback": "true"},
+                json={"model": "deepseek-v4.1-flash-free", "messages": [{"role": "user", "content": "Hi"}]},
+            )
+            assert r4.status_code == 429
+            assert r4.json()["error"]["code"] == "upstream_rate_limit"
+            assert "Free usage limit reached." in r4.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_short_curl_basic_auth_path_model_rank_and_models_text():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="kimi-k3.1-pro",
+        backends={
+            "nvidia_kimi": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-k",
+                enabled=True,
+                discover_models=False,
+            ),
+            "opencode": BackendConfig(
+                type="openai",
+                base_url="https://opencode.ai/inference/openai/v1",
+                api_key="oc_sk_k",
+                enabled=True,
+                discover_models=False,
+            ),
+            "nvidia_glm": BackendConfig(
+                type="openai",
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key="nvapi-g",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="kimi-k3.1-pro",
+                aliases=["pro", "kimi"],
+                backend="nvidia_kimi",
+                upstream_model="moonshotai/kimi-k3.1-pro",
+                tier="flagship",
+                description="[Flagship] Kimi K3.1 Pro",
+            ),
+            ModelAliasConfig(
+                id="deepseek-v4.1-flash-free",
+                aliases=["ds", "deepseek"],
+                backend="opencode",
+                upstream_model="deepseek-v4.1-flash-free",
+                tier="balanced",
+                description="[Balanced] DeepSeek V4.1 Flash Free",
+            ),
+            ModelAliasConfig(
+                id="glm-5.3-flash",
+                aliases=["glm", "fast"],
+                backend="nvidia_glm",
+                upstream_model="z-ai/glm-5.3-flash",
+                tier="balanced",
+                description="[Fast] GLM 5.3 Flash",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-short", gemini_enabled=False, ollama_enabled=False)
+
+    respx.post("https://integrate.api.nvidia.com/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "From #1 Kimi"}}]}),
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "From #3 GLM"}}]}),
+        ]
+    )
+    respx.post("https://opencode.ai/inference/openai/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "From DS Path"}}]}),
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "From DS GET"}}]}),
+        ]
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            # 1. GET /m requires auth and lists models in strongest -> weakest order
+            unauth = await ac.get("/m")
+            assert unauth.status_code == 401
+
+            # curl -u :sk-short  (empty username, password=key)
+            m_resp = await ac.get("/m", auth=("", "sk-short"))
+            assert m_resp.status_code == 200
+            lines = m_resp.text.strip().splitlines()
+            assert "strongest -> weakest" in lines[0]
+            assert "1. kimi-k3.1-pro [1, pro, kimi]" in lines[1]
+            assert "2. deepseek-v4.1-flash-free [2, ds, deepseek]" in lines[2]
+            assert "3. glm-5.3-flash [3, glm, fast]" in lines[3]
+
+            # GET /v1/models exposes rank, tier, and numeric alias
+            v1_models = await ac.get("/v1/models", auth=("sk-short", ""))
+            assert v1_models.status_code == 200
+            model_list = v1_models.json()["data"]
+            assert [m["id"] for m in model_list] == [
+                "kimi-k3.1-pro",
+                "deepseek-v4.1-flash-free",
+                "glm-5.3-flash",
+            ]
+            assert [m["rank"] for m in model_list] == [1, 2, 3]
+            assert model_list[0]["tier"] == "flagship"
+            assert "1" in model_list[0]["aliases"]
+
+            # 2. POST /q/1 with Basic auth (curl -u :sk-short) -> strongest model
+            r1 = await ac.post("/q/1", auth=("", "sk-short"), content="Hello")
+            assert r1.status_code == 200
+            assert r1.text == "From #1 Kimi\n"
+            assert r1.headers["X-Model-Backend"] == "nvidia_kimi"
+
+            # 3. POST /q/ds with Basic auth (curl -u sk-short:) -> OpenCode DeepSeek
+            r2 = await ac.post("/q/ds", auth=("sk-short", ""), content="Hello")
+            assert r2.status_code == 200
+            assert r2.text == "From DS Path\n"
+            assert r2.headers["X-Model-Backend"] == "opencode"
+
+            # 4. GET /q/2?q=Hi -> 2nd strongest enabled model (DeepSeek)
+            r3 = await ac.get("/q/2", auth=("", "sk-short"), params={"q": "Hi"})
+            assert r3.status_code == 200
+            assert r3.text == "From DS GET\n"
+            assert r3.headers["X-Model-Backend"] == "opencode"
+
+            # 5. POST /q/3 -> 3rd strongest enabled model (GLM)
+            r4 = await ac.post("/q/3", auth=("", "sk-short"), content="Hi")
+            assert r4.status_code == 200
+            assert r4.text == "From #3 GLM\n"
+            assert r4.headers["X-Model-Backend"] == "nvidia_glm"
+
+            # 6. Out-of-range rank -> 404 model_not_found
+            r_bad = await ac.post("/q/99", auth=("", "sk-short"), content="Hi")
+            assert r_bad.status_code == 404
+            assert r_bad.json()["error"]["code"] == "model_not_found"
+
+            # 7. Wrong Basic auth key -> 401
+            r_wrong = await ac.post("/q/1", auth=("", "wrong-key"), content="Hi")
+            assert r_wrong.status_code == 401
 

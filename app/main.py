@@ -152,15 +152,16 @@ def create_app(
             "docs": "/docs",
             "endpoints": {
                 "health": "GET /health",
-                "list_models": "GET /v1/models",
+                "list_models": "GET /v1/models (or GET /m for compact text list)",
                 "chat_completions": "POST /v1/chat/completions",
                 "simple_ask": "POST /v1/ask",
-                "quick_text": "POST /q (or GET /q?q=...&m=pro|fast|neon|lite)",
+                "quick_text": "POST /q or /q/{model} (e.g. /q/1, /q/ds, /q/fast)",
             },
         }
 
     app.include_router(health.router)
     app.include_router(models.router)
+    app.include_router(models.quick_router)
     app.include_router(chat.router)
     app.include_router(chat.quick_router)
     app.include_router(admin.router)

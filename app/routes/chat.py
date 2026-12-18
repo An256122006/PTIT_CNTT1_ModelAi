@@ -263,39 +263,71 @@ async def _run_quick_question(
     return PlainTextResponse(content=f"{answer}\n", headers=headers)
 
 
-@quick_router.post("/q", response_class=PlainTextResponse)
-async def quick_post(
-    request: Request,
-    m: Optional[str] = Query(default=None, description="Short model alias: pro, fast, neon, lite"),
-    s: Optional[str] = Query(default=None, description="Optional system prompt"),
-    _: str = Depends(require_api_key),
-) -> PlainTextResponse:
-    """Ultra-short Q&A: accepts raw plain text body (or JSON) and returns plain text answer."""
-    raw = (await request.body()).decode("utf-8", errors="replace").strip()
+def _parse_quick_post_body(
+    raw: str,
+    model: Optional[str],
+    system: Optional[str],
+) -> tuple[str, Optional[str], Optional[str]]:
     question = raw
-    model = m
-    system = s
-
+    resolved_model = model
+    resolved_system = system
     if raw.startswith("{"):
         try:
             data = json.loads(raw)
             if isinstance(data, dict):
                 question = str(data.get("q") or data.get("question") or "")
-                model = model or data.get("m") or data.get("model")
-                system = system or data.get("s") or data.get("system")
+                resolved_model = resolved_model or data.get("m") or data.get("model")
+                resolved_system = resolved_system or data.get("s") or data.get("system")
         except json.JSONDecodeError:
             pass
+    return question, resolved_model, resolved_system
 
+
+@quick_router.post("/q", response_class=PlainTextResponse)
+async def quick_post(
+    request: Request,
+    m: Optional[str] = Query(default=None, description="Short model alias or rank: 1, 2, pro, neon, ds, fast, lite"),
+    s: Optional[str] = Query(default=None, description="Optional system prompt"),
+    _: str = Depends(require_api_key),
+) -> PlainTextResponse:
+    """Ultra-short Q&A: accepts raw plain text body (or JSON) and returns plain text answer."""
+    raw = (await request.body()).decode("utf-8", errors="replace").strip()
+    question, model, system = _parse_quick_post_body(raw, model=m, system=s)
     return await _run_quick_question(request, question=question, model=model, system=system)
+
+
+@quick_router.post("/q/{model:path}", response_class=PlainTextResponse)
+async def quick_post_with_model(
+    model: str,
+    request: Request,
+    s: Optional[str] = Query(default=None, description="Optional system prompt"),
+    _: str = Depends(require_api_key),
+) -> PlainTextResponse:
+    """Ultra-short path-based Q&A: curl -s -u :$K $U/q/ds -d 'Hello' (or /q/1, /q/pro)."""
+    raw = (await request.body()).decode("utf-8", errors="replace").strip()
+    question, resolved_model, system = _parse_quick_post_body(raw, model=model.strip() or None, system=s)
+    return await _run_quick_question(request, question=question, model=resolved_model, system=system)
 
 
 @quick_router.get("/q", response_class=PlainTextResponse)
 async def quick_get(
     request: Request,
     q: str = Query(..., min_length=1, description="Question text"),
-    m: Optional[str] = Query(default=None, description="Short model alias: pro, fast, neon, lite"),
+    m: Optional[str] = Query(default=None, description="Short model alias or rank: 1, 2, pro, neon, ds, fast, lite"),
     s: Optional[str] = Query(default=None, description="Optional system prompt"),
     _: str = Depends(require_api_key),
 ) -> PlainTextResponse:
-    """Ultra-short GET Q&A: curl -G -H 'X-API-Key: ...' --data-urlencode 'q=...' http://host:8000/q"""
+    """Ultra-short GET Q&A: curl -G -u :$K --data-urlencode 'q=...' $U/q"""
     return await _run_quick_question(request, question=q, model=m, system=s)
+
+
+@quick_router.get("/q/{model:path}", response_class=PlainTextResponse)
+async def quick_get_with_model(
+    model: str,
+    request: Request,
+    q: str = Query(..., min_length=1, description="Question text"),
+    s: Optional[str] = Query(default=None, description="Optional system prompt"),
+    _: str = Depends(require_api_key),
+) -> PlainTextResponse:
+    """Ultra-short GET Q&A with model in path: curl -G -u :$K --data-urlencode 'q=...' $U/q/ds"""
+    return await _run_quick_question(request, question=q, model=model.strip() or None, system=s)

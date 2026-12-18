@@ -78,6 +78,33 @@ class ModelRouter:
                 fallback_models=tuple(alias.fallback_models),
             )
 
+        # 1b. Numeric strength rank (1 = strongest enabled model, 2 = second, ...)
+        if requested.isdigit():
+            enabled_aliases = self.configured_aliases()
+            rank_idx = int(requested)
+            if 1 <= rank_idx <= len(enabled_aliases):
+                ranked = enabled_aliases[rank_idx - 1]
+                return ResolvedModel(
+                    requested_id=ranked.id,
+                    backend_name=ranked.backend,
+                    backend=enabled[ranked.backend],
+                    upstream_model=ranked.upstream_model,
+                    default_system_prompt=ranked.default_system_prompt,
+                    description=ranked.description,
+                    fallback_models=tuple(ranked.fallback_models),
+                )
+            raise GatewayAPIError(
+                message=(
+                    f"Model rank '{requested}' out of range. "
+                    f"Valid ranks: 1..{len(enabled_aliases)}."
+                    if enabled_aliases
+                    else "No enabled models configured."
+                ),
+                status_code=404,
+                error_type="invalid_request_error",
+                code="model_not_found",
+            )
+
         # 2. Explicit backend prefix syntax: "backend/model_name", e.g. "gemini/gemini-4-neon"
         if "/" in requested:
             prefix, rest = requested.split("/", 1)

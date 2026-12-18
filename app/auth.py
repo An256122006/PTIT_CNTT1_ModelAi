@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 from typing import Optional
@@ -44,13 +45,24 @@ def extract_api_key(
     authorization: Optional[str] = Header(default=None),
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
 ) -> Optional[str]:
-    """Extract key from 'Authorization: Bearer <key>' or 'X-API-Key: <key>'."""
+    """Extract key from Bearer, HTTP Basic ('curl -u :KEY' / 'curl -u KEY:'), or X-API-Key."""
     if authorization:
         parts = authorization.strip().split(" ", 1)
-        if len(parts) == 2 and parts[0].lower() == "bearer":
-            token = parts[1].strip()
-            if token:
-                return token
+        if len(parts) == 2:
+            scheme = parts[0].lower()
+            credential = parts[1].strip()
+            if scheme == "bearer" and credential:
+                return credential
+            if scheme == "basic" and credential:
+                try:
+                    decoded = base64.b64decode(credential).decode("utf-8")
+                except Exception:
+                    decoded = ""
+                if ":" in decoded:
+                    user, _, password = decoded.partition(":")
+                    token = (password or user).strip()
+                    if token:
+                        return token
     if x_api_key and x_api_key.strip():
         return x_api_key.strip()
     return None
