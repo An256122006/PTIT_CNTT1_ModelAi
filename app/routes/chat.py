@@ -103,6 +103,7 @@ async def _complete_with_handoff(
     continued_by: List[str] = []
     last_error: Optional[GatewayAPIError] = None
     handoff_count = 0
+    lift_max_tokens = False
 
     for idx, candidate in enumerate(chain):
         is_continuation = bool(accumulated_text)
@@ -116,8 +117,8 @@ async def _complete_with_handoff(
             "messages": _inject_default_system_prompt(messages_for_hop, candidate),
             "stream": False,
         }
-        # On continuation hops after hitting token cap, lift small max_tokens so the next model can finish
-        if is_continuation and "max_tokens" in payload:
+        # On continuation/handoff hops after hitting token cap, lift max_tokens so the next model can finish
+        if (is_continuation or lift_max_tokens) and "max_tokens" in payload:
             payload.pop("max_tokens", None)
 
         has_next = idx + 1 < len(chain)
@@ -167,14 +168,27 @@ async def _complete_with_handoff(
         tool_calls = msg.get("tool_calls")
         finish_reason = choice0.get("finish_reason")
 
-        # Empty text without tool calls -> try next ranked model
-        if not content_piece and not reasoning_piece and not tool_calls and has_next:
-            logger.warning(
-                "Model '%s' returned empty content; handing off to '%s'",
-                candidate.requested_id,
-                chain[idx + 1].requested_id,
-            )
-            continue
+        # Empty answer content (including reasoning models that hit finish_reason="length" during thinking)
+        if not content_piece and not tool_calls and has_next:
+            if finish_reason == "length":
+                if not allow_continue:
+                    pass
+                else:
+                    lift_max_tokens = True
+                    logger.info(
+                        "Model '%s' exhausted token budget before emitting content (finish_reason=length); "
+                        "handing off full context to '%s'",
+                        candidate.requested_id,
+                        chain[idx + 1].requested_id,
+                    )
+                    continue
+            elif not reasoning_piece:
+                logger.warning(
+                    "Model '%s' returned empty content; handing off to '%s'",
+                    candidate.requested_id,
+                    chain[idx + 1].requested_id,
+                )
+                continue
 
         last_response = result
         used_models.append(candidate)
@@ -199,6 +213,7 @@ async def _complete_with_handoff(
             and handoff_count < settings.max_continuations
         ):
             handoff_count += 1
+            lift_max_tokens = True
             logger.info(
                 "Model '%s' hit token limit (finish_reason=length, %d chars); "
                 "continuing seamlessly with '%s' (hop %d/%d)",
@@ -414,7 +429,7 @@ def _build_seamless_stream_iterator(
                         "messages": _inject_default_system_prompt(next_messages, next_candidate),
                         "stream": True,
                     }
-                    if accumulated_text and "max_tokens" in next_payload:
+                    if (accumulated_text or hit_token_limit) and "max_tokens" in next_payload:
                         next_payload.pop("max_tokens", None)
 
                     has_more = next_idx + 1 < len(chain)

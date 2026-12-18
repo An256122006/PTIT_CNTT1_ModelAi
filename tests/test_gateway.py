@@ -1470,3 +1470,93 @@ async def test_quick_session_context_and_openrouter_toolcall_fallback():
             assert fb.headers["X-Fallback-From"] == "toolcall"
             assert fb.headers["X-Model-Backend"] == "groq"
 
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_reasoning_model_exhausting_tokens_before_content_hands_off_cleanly():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="gpt-oss-120b",
+        backends={
+            "groq": BackendConfig(
+                type="openai",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="gsk-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "gemini": BackendConfig(
+                type="gemini",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="gem-test",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="gpt-oss-120b",
+                backend="groq",
+                upstream_model="openai/gpt-oss-120b",
+            ),
+            ModelAliasConfig(
+                id="gemini-3.1-flash-lite",
+                backend="gemini",
+                upstream_model="gemini-3.1-flash-lite",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-r", auto_fallback=True, ollama_enabled=False)
+
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-r1",
+                "model": "openai/gpt-oss-120b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "", "reasoning": "Thinking..."},
+                        "finish_reason": "length",
+                    }
+                ],
+            },
+        )
+    )
+    gem_route = respx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-g2",
+                "model": "gemini-3.1-flash-lite",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Complete answer from #2"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            resp = await ac.post(
+                "/v1/chat/completions",
+                headers={"Authorization": "Bearer sk-r"},
+                json={"messages": [{"role": "user", "content": "Liệt kê 5 ý"}], "max_tokens": 35},
+            )
+            assert resp.status_code == 200
+            assert resp.headers["X-Fallback-From"] == "gpt-oss-120b"
+            assert resp.headers["X-Model-Used"] == "gemini-3.1-flash-lite"
+            assert resp.json()["choices"][0]["message"]["content"] == "Complete answer from #2"
+            sent = json.loads(gem_route.calls[0].request.content.decode("utf-8"))
+            assert "max_tokens" not in sent
+
