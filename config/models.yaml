@@ -1,10 +1,18 @@
 # Danh sách backend và alias các model AI chạy qua Multi-Model AI Gateway.
 # Bạn có thể chỉnh file này và restart service mà không cần sửa code Python.
 
-# Mặc định sử dụng model phản hồi nhanh nhất: Gemini 3.5 Flash Lite (~0.8–1.4s)
-default_model: gemini-3.5-flash-lite
+# Mặc định sử dụng model nhanh nhất qua benchmark thực tế: Groq GPT-OSS-120B (~0.75s)
+default_model: gpt-oss-120b
 
 backends:
+  # Groq LPU API (OpenAI-compatible) — tốc độ phản hồi nhanh nhất (~0.75s)
+  groq:
+    type: openai
+    base_url: "${GROQ_BASE_URL:-https://api.groq.com/openai/v1}"
+    api_key: "${GROQ_API_KEY:-}"
+    enabled: "${GROQ_ENABLED:-false}"
+    discover_models: false
+
   # Google Gemini API (OpenAI-compatible)
   gemini:
     type: gemini
@@ -37,6 +45,14 @@ backends:
     enabled: "${NVIDIA_KIMI_ENABLED:-false}"
     discover_models: false
 
+  # OpenRouter API (OpenAI-compatible — hỗ trợ gọi toolcall-fast:free và mọi model qua openrouter/<id>)
+  openrouter:
+    type: openai
+    base_url: "${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}"
+    api_key: "${OPENROUTER_API_KEY:-}"
+    enabled: "${OPENROUTER_ENABLED:-false}"
+    discover_models: false
+
   # Self-hosted Ollama — bật OLLAMA_ENABLED=true khi chạy trên VPS có GPU NVIDIA / Docker Compose
   ollama:
     type: ollama
@@ -51,32 +67,43 @@ backends:
     enabled: "${VLLM_ENABLED:-false}"
 
 # Danh sách model được sắp xếp theo TỐC ĐỘ PHẢN HỒI: NHANH NHẤT -> CHẬM NHẤT.
-# Bạn có thể gọi bằng ID đầy đủ, alias ngắn (lite, lite31, fast, flash, ds, pro, neon...),
-# hoặc số thứ tự tốc độ (1 = nhanh nhất đang bật, 2 = nhanh thứ 2, ...).
+# Nếu 1 model lỗi (429/503/timeout), hết token (finish_reason=length) hoặc đứt quãng giữa chừng,
+# model xếp ngay dưới nó sẽ tự động lên thay và tiếp nối trọn vẹn ngữ cảnh.
 models:
-  # === TIER 1: ULTRA-FAST (~0.8s – 2s, phản hồi gần như tức thì) ===
-  - id: gemini-3.5-flash-lite
-    aliases: [lite]
-    backend: gemini
-    upstream_model: gemini-3.5-flash-lite
+  # === TIER 1: ULTRA-FAST (< 1s – 2s, phản hồi gần như tức thì) ===
+  - id: gpt-oss-120b
+    aliases: [groq, oss]
+    backend: groq
+    upstream_model: openai/gpt-oss-120b
     tier: ultra_fast
-    description: "[Ultra-Fast] Gemini 3.5 Flash Lite (Google) - Nhanh nhất mặc định (~0.8–1.4s), độ trễ thấp nhất"
+    description: "[Ultra-Fast #1] GPT-OSS 120B (Groq LPU) - Nhanh nhất (~0.75s) & mạnh 120B mặc định"
     default_system_prompt: ""
     fallback_models:
       - gemini-3.1-flash-lite
+      - gemini-3.5-flash-lite
       - glm-5.3-flash
-      - gemini-3.5-flash
 
   - id: gemini-3.1-flash-lite
     aliases: [lite31]
     backend: gemini
     upstream_model: gemini-3.1-flash-lite
     tier: ultra_fast
-    description: "[Ultra-Fast] Gemini 3.1 Flash Lite (Google) - Phản hồi cực nhanh (~1.9s), dự phòng siêu tốc"
+    description: "[Ultra-Fast #2] Gemini 3.1 Flash Lite (Google) - Phản hồi dưới 1 giây (~0.98s)"
     default_system_prompt: ""
     fallback_models:
       - gemini-3.5-flash-lite
       - glm-5.3-flash
+
+  - id: gemini-3.5-flash-lite
+    aliases: [lite]
+    backend: gemini
+    upstream_model: gemini-3.5-flash-lite
+    tier: ultra_fast
+    description: "[Ultra-Fast #3] Gemini 3.5 Flash Lite (Google) - Siêu nhẹ, ổn định (~1.4–3.7s)"
+    default_system_prompt: ""
+    fallback_models:
+      - glm-5.3-flash
+      - gemini-3.1-flash-lite
 
   # === TIER 2: FAST (Flash đa năng cho hỏi đáp & lập trình nhanh) ===
   - id: glm-5.3-flash
@@ -84,12 +111,11 @@ models:
     backend: nvidia_glm
     upstream_model: z-ai/glm-5.3-flash
     tier: fast
-    description: "[Fast] GLM 5.3 Flash (NVIDIA NIM) - Flash tiếng Việt tốt, suy luận nhẹ"
+    description: "[Fast] GLM 5.3 Flash (NVIDIA NIM) - Tiếng Việt rất tự nhiên (~4.5–6.6s)"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
-      - gemini-3.5-flash
+      - gemini-3.5-flash-lite
 
   - id: gemini-3.5-flash
     aliases: [flash]
@@ -99,8 +125,8 @@ models:
     description: "[Fast] Gemini 3.5 Flash (Google) - Cân bằng tốc độ và chất lượng hỏi đáp"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
+      - gemini-3.5-flash-lite
       - glm-5.3-flash
 
   - id: deepseek-v4.1-flash-free
@@ -111,7 +137,7 @@ models:
     description: "[Fast] DeepSeek V4.1 Flash Free (OpenCode) - Lập trình & tác vụ agent tốc độ cao"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
+      - gpt-oss-120b
       - gemini-3.1-flash-lite
       - glm-5.3-flash
 
@@ -124,8 +150,8 @@ models:
     description: "[Balanced] Gemma 4 26B A4B Instruct (Google) - Kiến trúc MoE nhẹ, kích hoạt 4B/token"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
+      - gemini-3.5-flash-lite
 
   - id: gemini-4-hydrogen
     aliases: [hydrogen]
@@ -135,9 +161,8 @@ models:
     description: "[Balanced] Gemini 4 Hydrogen (Google) - Bản nhanh & tiết kiệm nhất dòng Gemini 4"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
-      - glm-5.3-flash
+      - gemini-3.5-flash-lite
 
   - id: gemma-4-31b-it
     aliases: [gemma31]
@@ -148,7 +173,7 @@ models:
     default_system_prompt: ""
     fallback_models:
       - gemma-4-26b-a4b-it
-      - gemini-3.5-flash-lite
+      - gemini-3.1-flash-lite
 
   # === TIER 4: STRONG (Phân tích & kỹ thuật phần mềm chuyên sâu) ===
   - id: gemini-4-argon
@@ -159,9 +184,8 @@ models:
     description: "[Strong] Gemini 4 Argon (Google) - Suy luận & kỹ thuật phần mềm dòng Gemini 4"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
-      - glm-5.3-flash
+      - gemini-3.5-flash-lite
 
   - id: gemini-4-carbon
     aliases: [carbon]
@@ -171,9 +195,8 @@ models:
     description: "[Strong] Gemini 4 Carbon (Google) - Đa năng mạnh mẽ cho phân tích & viết code"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
       - gemini-3.1-flash-lite
-      - glm-5.3-flash
+      - gemini-3.5-flash-lite
 
   # === TIER 5: FLAGSHIP (Suy luận sâu nhất, độ trễ cao hơn) ===
   - id: gemini-4-neon
@@ -184,23 +207,34 @@ models:
     description: "[Flagship] Gemini 4 Neon (Google) - Model suy luận cao cấp nhất dòng Gemini 4"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
+      - gpt-oss-120b
       - gemini-3.1-flash-lite
-      - glm-5.3-flash
 
   - id: kimi-k3.1-pro
     aliases: [pro, kimi]
     backend: nvidia_kimi
     upstream_model: moonshotai/kimi-k3.1-pro
     tier: flagship
-    description: "[Flagship] Kimi K3.1 Pro (NVIDIA NIM) - Suy luận sâu & lập trình phức tạp (ngữ cảnh 1M token, phản hồi chậm hơn)"
+    description: "[Flagship] Kimi K3.1 Pro (NVIDIA NIM) - Suy luận sâu & lập trình phức tạp (1M context)"
     default_system_prompt: ""
     fallback_models:
-      - gemini-3.5-flash-lite
+      - gpt-oss-120b
       - gemini-3.1-flash-lite
       - glm-5.3-flash
 
-  # === TIER 6: SELF-HOSTED GPU (Chỉ hiện khi bật OLLAMA_ENABLED / VLLM_ENABLED, nhanh -> chậm) ===
+  # === TIER 6: SPECIALIZED (Tool-calling chuyên biệt — yêu cầu truyền mảng tools trong payload) ===
+  - id: toolcall-fast
+    aliases: [toolcall, or]
+    backend: openrouter
+    upstream_model: scaledown/toolcall-fast:free
+    tier: specialized
+    description: "[Tool-Call Only] ScaleDown ToolCall Fast (OpenRouter) - Chỉ dùng cho request có mảng 'tools'"
+    default_system_prompt: ""
+    fallback_models:
+      - gpt-oss-120b
+      - gemini-3.1-flash-lite
+
+  # === TIER 7: SELF-HOSTED GPU (Chỉ hiện khi bật OLLAMA_ENABLED / VLLM_ENABLED, nhanh -> chậm) ===
   - id: gemma3-4b
     backend: ollama
     upstream_model: gemma3:4b

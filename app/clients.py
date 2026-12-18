@@ -165,20 +165,27 @@ class InferenceClient:
             data["model"] = resolved.requested_id
         return data
 
-    async def open_chat_stream(
+    async def open_chat_stream_response(
         self,
         resolved: ResolvedModel,
         payload: Dict[str, Any],
-    ) -> Tuple[httpx.Response, AsyncIterator[bytes]]:
-        """Open a streaming chat completion SSE response and validate status upfront."""
+        timeout: Optional[float] = None,
+    ) -> httpx.Response:
+        """Open a streaming chat completion HTTP response and validate status upfront."""
         url = _chat_completions_url(resolved.backend)
         upstream_payload = {**payload, "model": resolved.upstream_model, "stream": True}
-        req = self.http.build_request(
-            "POST",
-            url,
-            json=upstream_payload,
-            headers=_upstream_headers(resolved.backend),
-        )
+        req_kwargs: Dict[str, Any] = {
+            "json": upstream_payload,
+            "headers": _upstream_headers(resolved.backend),
+        }
+        if timeout is not None and timeout > 0:
+            req_kwargs["timeout"] = httpx.Timeout(
+                connect=min(10.0, timeout),
+                read=timeout,
+                write=30.0,
+                pool=10.0,
+            )
+        req = self.http.build_request("POST", url, **req_kwargs)
         try:
             response = await self.http.send(req, stream=True)
         except httpx.TimeoutException as exc:
@@ -202,6 +209,17 @@ class InferenceClient:
             finally:
                 await response.aclose()
             _raise_for_upstream_error(response, resolved, body_bytes=body)
+
+        return response
+
+    async def open_chat_stream(
+        self,
+        resolved: ResolvedModel,
+        payload: Dict[str, Any],
+        timeout: Optional[float] = None,
+    ) -> Tuple[httpx.Response, AsyncIterator[bytes]]:
+        """Open a streaming chat completion SSE response and return (response, byte_iterator)."""
+        response = await self.open_chat_stream_response(resolved, payload, timeout=timeout)
 
         async def _iterator() -> AsyncIterator[bytes]:
             try:

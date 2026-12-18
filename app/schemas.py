@@ -62,6 +62,8 @@ class SimpleAskResponse(BaseModel):
     backend: str
     answer: str
     reasoning: Optional[str] = None
+    continued_by: Optional[List[str]] = None
+    models_chain: Optional[List[str]] = None
     usage: Optional[Dict[str, Any]] = None
     latency_ms: int
 

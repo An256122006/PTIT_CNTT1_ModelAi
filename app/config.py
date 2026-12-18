@@ -73,7 +73,7 @@ class ModelAliasConfig(BaseModel):
 class ModelsFileConfig(BaseModel):
     """Schema of config/models.yaml."""
 
-    default_model: str = "gemini-3.5-flash-lite"
+    default_model: str = "gpt-oss-120b"
     backends: Dict[str, BackendConfig] = Field(default_factory=dict)
     models: List[ModelAliasConfig] = Field(default_factory=list)
 
@@ -103,6 +103,17 @@ class Settings(BaseSettings):
     # Routing & Upstreams
     models_config_path: str = "config/models.yaml"
     auto_fallback: bool = True
+    max_continuations: int = 2
+
+    # Groq API (OpenAI-compatible — ultra-fast LPU inference)
+    groq_enabled: Optional[bool] = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_api_key: str = ""
+
+    # OpenRouter API (OpenAI-compatible — 400+ models including toolcall-fast:free)
+    openrouter_enabled: Optional[bool] = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_api_key: str = ""
 
     # NVIDIA NIM API backends (independent API key per model)
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
@@ -143,6 +154,16 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def template_env(self) -> Dict[str, str]:
+        groq_on = (
+            self.groq_enabled
+            if self.groq_enabled is not None
+            else bool(self.groq_api_key.strip())
+        )
+        openrouter_on = (
+            self.openrouter_enabled
+            if self.openrouter_enabled is not None
+            else bool(self.openrouter_api_key.strip())
+        )
         kimi_on = self.nvidia_kimi_enabled or bool(self.nvidia_kimi_api_key.strip())
         glm_on = self.nvidia_glm_enabled or bool(self.nvidia_glm_api_key.strip())
         opencode_on = (
@@ -151,6 +172,12 @@ class Settings(BaseSettings):
             else bool(self.opencode_api_key.strip())
         )
         return {
+            "GROQ_ENABLED": "true" if groq_on else "false",
+            "GROQ_BASE_URL": self.groq_base_url,
+            "GROQ_API_KEY": self.groq_api_key,
+            "OPENROUTER_ENABLED": "true" if openrouter_on else "false",
+            "OPENROUTER_BASE_URL": self.openrouter_base_url,
+            "OPENROUTER_API_KEY": self.openrouter_api_key,
             "NVIDIA_BASE_URL": self.nvidia_base_url,
             "NVIDIA_KIMI_ENABLED": "true" if kimi_on else "false",
             "NVIDIA_KIMI_API_KEY": self.nvidia_kimi_api_key,

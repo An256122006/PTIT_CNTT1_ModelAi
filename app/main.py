@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from app.auth import GatewayAPIError
 from app.clients import InferenceClient
 from app.config import ModelsFileConfig, Settings, get_settings, load_models_config
+from app.continuation import ConversationSessionStore
 from app.rate_limit import SlidingWindowRateLimiter
 from app.router import ModelRouter
 from app.routes import admin, chat, health, models
@@ -58,6 +59,7 @@ def create_app(
         app.state.models_cfg = loaded_models
         app.state.model_router = ModelRouter(loaded_models, cfg)
         app.state.rate_limiter = SlidingWindowRateLimiter(cfg.rate_limit_rpm)
+        app.state.session_store = ConversationSessionStore()
         app.state.http_client = client
         app.state.inference_client = InferenceClient(client)
 

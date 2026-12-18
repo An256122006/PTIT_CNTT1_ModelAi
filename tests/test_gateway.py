@@ -450,6 +450,8 @@ def test_real_models_yaml_loads_and_expands_env():
 
     settings = Settings(
         models_config_path="config/models.yaml",
+        groq_api_key="gsk_fake",
+        openrouter_api_key="sk-or-fake",
         nvidia_kimi_api_key="nvapi-kimi-fake",
         nvidia_glm_api_key="nvapi-glm-fake",
         opencode_api_key="oc_sk_fake",
@@ -460,7 +462,13 @@ def test_real_models_yaml_loads_and_expands_env():
         vllm_enabled=False,
     )
     cfg = load_models_config(settings)
-    assert cfg.default_model == "gemini-3.5-flash-lite"
+    assert cfg.default_model == "gpt-oss-120b"
+    assert cfg.backends["groq"].enabled is True
+    assert cfg.backends["groq"].api_key == "gsk_fake"
+    assert cfg.backends["groq"].base_url == "https://api.groq.com/openai/v1"
+    assert cfg.backends["openrouter"].enabled is True
+    assert cfg.backends["openrouter"].api_key == "sk-or-fake"
+    assert cfg.backends["openrouter"].base_url == "https://openrouter.ai/api/v1"
     assert cfg.backends["nvidia_kimi"].enabled is True
     assert cfg.backends["nvidia_kimi"].api_key == "nvapi-kimi-fake"
     assert cfg.backends["nvidia_kimi"].discover_models is False
@@ -477,8 +485,9 @@ def test_real_models_yaml_loads_and_expands_env():
     assert cfg.backends["vllm"].enabled is False
     alias_ids = [m.id for m in cfg.models]
     expected_cloud_order = [
-        "gemini-3.5-flash-lite",
+        "gpt-oss-120b",
         "gemini-3.1-flash-lite",
+        "gemini-3.5-flash-lite",
         "glm-5.3-flash",
         "gemini-3.5-flash",
         "deepseek-v4.1-flash-free",
@@ -489,6 +498,7 @@ def test_real_models_yaml_loads_and_expands_env():
         "gemini-4-carbon",
         "gemini-4-neon",
         "kimi-k3.1-pro",
+        "toolcall-fast",
     ]
     assert alias_ids[: len(expected_cloud_order)] == expected_cloud_order
     assert {"gemma3-4b", "qwen2.5-7b", "llama3.1-8b", "deepseek-r1-8b"}.issubset(set(alias_ids))
@@ -1108,4 +1118,355 @@ async def test_short_curl_basic_auth_path_model_rank_and_models_text():
             # 7. Wrong Basic auth key -> 401
             r_wrong = await ac.post("/q/1", auth=("", "wrong-key"), content="Hi")
             assert r_wrong.status_code == 401
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_non_streaming_token_cutoff_continuation_preserves_context():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="gpt-oss-120b",
+        backends={
+            "groq": BackendConfig(
+                type="openai",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="gsk-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "gemini": BackendConfig(
+                type="gemini",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="gem-test",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="gpt-oss-120b",
+                aliases=["groq", "oss"],
+                backend="groq",
+                upstream_model="openai/gpt-oss-120b",
+                tier="ultra_fast",
+            ),
+            ModelAliasConfig(
+                id="gemini-3.1-flash-lite",
+                aliases=["lite31"],
+                backend="gemini",
+                upstream_model="gemini-3.1-flash-lite",
+                tier="ultra_fast",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-cont", auto_fallback=True, max_continuations=2, ollama_enabled=False)
+
+    groq_route = respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-groq-1",
+                "model": "openai/gpt-oss-120b",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "Bước 1: Cài Docker.\nBước 2: Tạo"},
+                        "finish_reason": "length",
+                    }
+                ],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35},
+            },
+        )
+    )
+    gemini_route = respx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "cmpl-gem-2",
+                "model": "gemini-3.1-flash-lite",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "Bước 2: Tạo Dockerfile và chạy docker compose up.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 45, "completion_tokens": 20, "total_tokens": 65},
+            },
+        )
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"Authorization": "Bearer sk-cont"}
+            resp = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={
+                    "messages": [
+                        {"role": "system", "content": "Trả lời tiếng Việt"},
+                        {"role": "user", "content": "Hướng dẫn deploy Docker 2 bước"},
+                    ],
+                    "max_tokens": 15,
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers["X-Continued-By"] == "gemini-3.1-flash-lite"
+            assert resp.headers["X-Models-Chain"] == "gpt-oss-120b,gemini-3.1-flash-lite"
+
+            body = resp.json()
+            # Overlap "Bước 2: Tạo" should be deduplicated cleanly
+            assert (
+                body["choices"][0]["message"]["content"]
+                == "Bước 1: Cài Docker.\nBước 2: Tạo Dockerfile và chạy docker compose up."
+            )
+            assert body["usage"]["total_tokens"] == 100
+
+            # Verify Model #2 received full conversation context + partial assistant output, without tiny max_tokens cap
+            sent_to_gem = json.loads(gemini_route.calls[0].request.content.decode("utf-8"))
+            assert "max_tokens" not in sent_to_gem
+            assert sent_to_gem["messages"][0]["content"] == "Trả lời tiếng Việt"
+            assert sent_to_gem["messages"][1]["content"] == "Hướng dẫn deploy Docker 2 bước"
+            assert sent_to_gem["messages"][2] == {
+                "role": "assistant",
+                "content": "Bước 1: Cài Docker.\nBước 2: Tạo",
+            }
+            assert sent_to_gem["messages"][3]["role"] == "user"
+            assert groq_route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_streaming_mid_response_drop_and_length_handoff_preserves_context():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="gpt-oss-120b",
+        backends={
+            "groq": BackendConfig(
+                type="openai",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="gsk-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "gemini": BackendConfig(
+                type="gemini",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="gem-test",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="gpt-oss-120b",
+                aliases=["groq"],
+                backend="groq",
+                upstream_model="openai/gpt-oss-120b",
+                tier="ultra_fast",
+            ),
+            ModelAliasConfig(
+                id="gemini-3.1-flash-lite",
+                aliases=["lite31"],
+                backend="gemini",
+                upstream_model="gemini-3.1-flash-lite",
+                tier="ultra_fast",
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-stream", auto_fallback=True, max_continuations=2, ollama_enabled=False)
+
+    # Case 1: Groq stream drops prematurely (no [DONE], no finish_reason)
+    # Case 2: Groq stream hits token limit (finish_reason="length") on /q?stream=1
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                content=b'data: {"id":"1","choices":[{"delta":{"content":"Phan 1: "},"finish_reason":null}]}\n\n',
+                headers={"Content-Type": "text/event-stream"},
+            ),
+            httpx.Response(
+                200,
+                content=(
+                    b'data: {"id":"2","choices":[{"delta":{"content":"Xin "},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"2","choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+                headers={"Content-Type": "text/event-stream"},
+            ),
+        ]
+    )
+    gem_route = respx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                content=(
+                    b'data: {"id":"g1","choices":[{"delta":{"content":"Phan 2 hoan chinh."},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"g1","choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+                headers={"Content-Type": "text/event-stream"},
+            ),
+            httpx.Response(
+                200,
+                content=(
+                    b'data: {"id":"g2","choices":[{"delta":{"content":"chao Viet Nam!"},"finish_reason":null}]}\n\n'
+                    b'data: {"id":"g2","choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+                headers={"Content-Type": "text/event-stream"},
+            ),
+        ]
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"Authorization": "Bearer sk-stream"}
+
+            # 1. SSE /v1/chat/completions recovers seamlessly from premature drop
+            r1 = await ac.post(
+                "/v1/chat/completions",
+                headers=h,
+                json={"messages": [{"role": "user", "content": "Viet 2 phan"}], "stream": True},
+            )
+            assert r1.status_code == 200
+            text1 = r1.text
+            assert "Phan 1: " in text1
+            assert "Phan 2 hoan chinh." in text1
+            assert text1.count("data: [DONE]") == 1
+            sent1 = json.loads(gem_route.calls[0].request.content.decode("utf-8"))
+            assert sent1["messages"][1] == {"role": "assistant", "content": "Phan 1:"}
+
+            # 2. Plain-text streaming /q?stream=1 continues seamlessly on finish_reason="length"
+            r2 = await ac.post("/q", headers=h, params={"stream": "1"}, content="Chao hoi")
+            assert r2.status_code == 200
+            assert r2.text == "Xin chao Viet Nam!\n"
+            sent2 = json.loads(gem_route.calls[1].request.content.decode("utf-8"))
+            assert sent2["messages"][1] == {"role": "assistant", "content": "Xin"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_quick_session_context_and_openrouter_toolcall_fallback():
+    from app.config import BackendConfig, ModelAliasConfig
+
+    cfg = ModelsFileConfig(
+        default_model="gpt-oss-120b",
+        backends={
+            "groq": BackendConfig(
+                type="openai",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="gsk-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "gemini": BackendConfig(
+                type="gemini",
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="gem-test",
+                enabled=True,
+                discover_models=False,
+            ),
+            "openrouter": BackendConfig(
+                type="openai",
+                base_url="https://openrouter.ai/api/v1",
+                api_key="sk-or-test",
+                enabled=True,
+                discover_models=False,
+            ),
+        },
+        models=[
+            ModelAliasConfig(
+                id="gpt-oss-120b",
+                aliases=["groq"],
+                backend="groq",
+                upstream_model="openai/gpt-oss-120b",
+                tier="ultra_fast",
+            ),
+            ModelAliasConfig(
+                id="gemini-3.1-flash-lite",
+                aliases=["lite31"],
+                backend="gemini",
+                upstream_model="gemini-3.1-flash-lite",
+                tier="ultra_fast",
+            ),
+            ModelAliasConfig(
+                id="toolcall-fast",
+                aliases=["toolcall", "or"],
+                backend="openrouter",
+                upstream_model="scaledown/toolcall-fast:free",
+                tier="specialized",
+                fallback_models=["gpt-oss-120b"],
+            ),
+        ],
+    )
+    settings = Settings(api_keys="sk-sess", auto_fallback=True, ollama_enabled=False)
+
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Chào An!"}}]}),
+            httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Fallback from Groq"}}]}),
+        ]
+    )
+    gem_route = respx.post("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Bạn tên là An."}}]},
+        )
+    )
+    respx.post("https://openrouter.ai/api/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            400,
+            json={"error": {"message": "The toolcall model requires a non-empty 'tools' array", "code": 400}},
+        )
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"X-API-Key": "sk-sess"}
+
+            # Turn 1 on model #1 (Groq) with session id
+            t1 = await ac.post("/q/1", headers=h, params={"sid": "an"}, content="Tôi tên là An")
+            assert t1.status_code == 200
+            assert t1.text == "Chào An!\n"
+
+            # Turn 2 switches to model #2 (Gemini) and keeps Turn 1 context
+            t2 = await ac.post("/q/2", headers=h, params={"sid": "an"}, content="Tôi tên gì?")
+            assert t2.status_code == 200
+            assert t2.text == "Bạn tên là An.\n"
+            sent = json.loads(gem_route.calls[0].request.content.decode("utf-8"))
+            assert sent["messages"] == [
+                {"role": "user", "content": "Tôi tên là An"},
+                {"role": "assistant", "content": "Chào An!"},
+                {"role": "user", "content": "Tôi tên gì?"},
+            ]
+
+            # Clear session
+            cleared = await ac.delete("/q/session/an", headers=h)
+            assert cleared.status_code == 200
+            assert cleared.json()["cleared"] is True
+
+            # Calling toolcall-fast without tools gracefully falls back to Groq
+            fb = await ac.post("/q/toolcall", headers=h, content="Xin chào")
+            assert fb.status_code == 200
+            assert fb.text == "Fallback from Groq\n"
+            assert fb.headers["X-Fallback-From"] == "toolcall"
+            assert fb.headers["X-Model-Backend"] == "groq"
 

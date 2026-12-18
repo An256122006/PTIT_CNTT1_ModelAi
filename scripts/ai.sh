@@ -48,8 +48,8 @@ _ai_is_model_token() {
   local tok="$1"
   case "$tok" in
     @*|*/*) return 0 ;;
-    pro|kimi|neon|carbon|argon|hydrogen|ds|deepseek|glm|fast|flash|gemma31|gemma26|lite|lite31) return 0 ;;
-    kimi-*|gemini-*|gemma-*|deepseek-*|glm-*|qwen*|llama*|vllm-*) return 0 ;;
+    groq|oss|toolcall|or|pro|kimi|neon|carbon|argon|hydrogen|ds|deepseek|glm|fast|flash|gemma31|gemma26|lite|lite31) return 0 ;;
+    gpt-*|openai/*|scaledown/*|kimi-*|gemini-*|gemma-*|deepseek-*|glm-*|qwen*|llama*|vllm-*) return 0 ;;
   esac
   [[ "$tok" =~ ^[0-9]+$ ]]
 }

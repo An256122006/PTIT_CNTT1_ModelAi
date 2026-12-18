@@ -170,13 +170,15 @@ class ModelRouter:
         model_name: Optional[str],
         allow_fallback: bool = True,
     ) -> List[ResolvedModel]:
-        """Resolve primary model plus any enabled fallback models in order."""
+        """Resolve primary model plus fallback models and lower-ranked enabled models in order."""
         primary = self.resolve(model_name)
         chain: List[ResolvedModel] = [primary]
-        if not allow_fallback or not primary.fallback_models:
+        if not allow_fallback:
             return chain
 
         seen = {(primary.backend_name, primary.upstream_model)}
+
+        # 1. Explicit fallback_models configured on the primary alias
         for fb_id in primary.fallback_models:
             try:
                 candidate = self.resolve(fb_id)
@@ -186,4 +188,27 @@ class ModelRouter:
             if key not in seen:
                 seen.add(key)
                 chain.append(candidate)
+
+        # 2. Automatic cascade down models ranked below primary in config/models.yaml
+        #    (skips specialized tool-only models so general chat handoffs stay clean)
+        enabled_aliases = self.configured_aliases()
+        primary_pos = -1
+        for idx, m in enumerate(enabled_aliases):
+            if m.backend == primary.backend_name and m.upstream_model == primary.upstream_model:
+                primary_pos = idx
+                break
+
+        if primary_pos >= 0:
+            for lower in enabled_aliases[primary_pos + 1 :]:
+                if lower.tier == "specialized":
+                    continue
+                try:
+                    candidate = self.resolve(lower.id)
+                except GatewayAPIError:
+                    continue
+                key = (candidate.backend_name, candidate.upstream_model)
+                if key not in seen:
+                    seen.add(key)
+                    chain.append(candidate)
+
         return chain
