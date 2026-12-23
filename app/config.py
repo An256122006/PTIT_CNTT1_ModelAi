@@ -104,6 +104,7 @@ class Settings(BaseSettings):
     models_config_path: str = "config/models.yaml"
     auto_fallback: bool = True
     max_continuations: int = 2
+    quick_default_format: Literal["clean", "color", "md", "raw"] = "clean"
 
     # Groq API (OpenAI-compatible — ultra-fast LPU inference)
     groq_enabled: Optional[bool] = None

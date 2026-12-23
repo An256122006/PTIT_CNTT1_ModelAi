@@ -21,6 +21,12 @@ from app.continuation import (
     merge_usage,
     stitch_continuation,
 )
+from app.formatter import (
+    FormatMode,
+    QUICK_CLEAN_SYSTEM_PROMPT,
+    QUICK_MD_SYSTEM_PROMPT,
+    format_terminal_text,
+)
 from app.router import ModelRouter, ResolvedModel
 from app.schemas import ChatCompletionRequest, SimpleAskRequest, SimpleAskResponse
 
@@ -602,8 +608,9 @@ async def _run_quick_question(
     system: Optional[str],
     sid: Optional[str] = None,
     stream: bool = False,
+    fmt: Optional[str] = None,
 ):
-    """Shared handler for ultra-short plain-text /q Q&A with optional session & streaming."""
+    """Shared handler for ultra-short plain-text /q Q&A with optional session, formatting & streaming."""
     clean_q = question.strip()
     if not clean_q:
         raise GatewayAPIError(
@@ -620,6 +627,9 @@ async def _run_quick_question(
         request.app.state, "session_store", None
     )
 
+    raw_fmt = (fmt or settings.quick_default_format or "clean").strip().lower()
+    active_fmt: FormatMode = raw_fmt if raw_fmt in ("clean", "color", "md", "raw") else "clean"  # type: ignore[assignment]
+
     allow_fb = _should_allow_fallback(request, settings)
     chain = model_router.resolve_chain(model, allow_fallback=allow_fb)
     primary = chain[0]
@@ -627,6 +637,11 @@ async def _run_quick_question(
     base_messages: List[Dict[str, Any]] = []
     if system and system.strip():
         base_messages.append({"role": "system", "content": system.strip()})
+    elif active_fmt in ("clean", "color"):
+        base_messages.append({"role": "system", "content": QUICK_CLEAN_SYSTEM_PROMPT})
+    elif active_fmt == "md":
+        base_messages.append({"role": "system", "content": QUICK_MD_SYSTEM_PROMPT})
+
     clean_sid = (sid or "").strip()
     if clean_sid and session_store is not None:
         base_messages.extend(session_store.get_history(clean_sid))
@@ -647,6 +662,7 @@ async def _run_quick_question(
             "X-Model-Used": chosen.requested_id,
             "X-Model-Backend": chosen.backend_name,
             "X-Upstream-Model": chosen.upstream_model,
+            "X-Format-Mode": active_fmt,
         }
         if start_idx > 0:
             headers["X-Fallback-From"] = primary.requested_id
@@ -691,7 +707,11 @@ async def _run_quick_question(
     if clean_sid and session_store is not None and answer:
         session_store.append_turn(clean_sid, clean_q, answer)
 
-    return PlainTextResponse(content=f"{answer}\n", headers=outcome.build_headers())
+    formatted_answer = format_terminal_text(answer, mode=active_fmt)
+    headers = outcome.build_headers()
+    headers["X-Format-Mode"] = active_fmt
+
+    return PlainTextResponse(content=f"{formatted_answer}\n", headers=headers)
 
 
 def _parse_quick_post_body(
@@ -699,11 +719,13 @@ def _parse_quick_post_body(
     model: Optional[str],
     system: Optional[str],
     sid: Optional[str] = None,
-) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
+    fmt: Optional[str] = None,
+) -> tuple[str, Optional[str], Optional[str], Optional[str], Optional[str]]:
     question = raw
     resolved_model = model
     resolved_system = system
     resolved_sid = sid
+    resolved_fmt = fmt
     if raw.startswith("{"):
         try:
             data = json.loads(raw)
@@ -712,9 +734,10 @@ def _parse_quick_post_body(
                 resolved_model = resolved_model or data.get("m") or data.get("model")
                 resolved_system = resolved_system or data.get("s") or data.get("system")
                 resolved_sid = resolved_sid or data.get("sid")
+                resolved_fmt = resolved_fmt or data.get("fmt")
         except json.JSONDecodeError:
             pass
-    return question, resolved_model, resolved_system, resolved_sid
+    return question, resolved_model, resolved_system, resolved_sid, resolved_fmt
 
 
 @quick_router.delete("/q/session/{sid}")
@@ -737,14 +760,23 @@ async def quick_post(
     m: Optional[str] = Query(default=None, description="Short model alias or rank: 1, 2, groq, lite, fast, pro"),
     s: Optional[str] = Query(default=None, description="Optional system prompt"),
     sid: Optional[str] = Query(default=None, description="Optional session ID to preserve multi-turn context"),
+    fmt: Optional[str] = Query(default=None, description="Output format: clean (default), color (ANSI), md, raw"),
     stream: bool = Query(default=False, description="Set true/1 to stream plain text tokens in real time"),
     _: str = Depends(require_api_key),
 ):
-    """Ultra-short Q&A: accepts raw plain text body (or JSON) and returns plain text answer."""
+    """Ultra-short Q&A: accepts raw plain text body (or JSON) and returns cleanly formatted text."""
     raw = (await request.body()).decode("utf-8", errors="replace").strip()
-    question, model, system, resolved_sid = _parse_quick_post_body(raw, model=m, system=s, sid=sid)
+    question, model, system, resolved_sid, resolved_fmt = _parse_quick_post_body(
+        raw, model=m, system=s, sid=sid, fmt=fmt
+    )
     return await _run_quick_question(
-        request, question=question, model=model, system=system, sid=resolved_sid, stream=stream
+        request,
+        question=question,
+        model=model,
+        system=system,
+        sid=resolved_sid,
+        stream=stream,
+        fmt=resolved_fmt,
     )
 
 
@@ -754,16 +786,23 @@ async def quick_post_with_model(
     request: Request,
     s: Optional[str] = Query(default=None, description="Optional system prompt"),
     sid: Optional[str] = Query(default=None, description="Optional session ID to preserve multi-turn context"),
+    fmt: Optional[str] = Query(default=None, description="Output format: clean (default), color (ANSI), md, raw"),
     stream: bool = Query(default=False, description="Set true/1 to stream plain text tokens in real time"),
     _: str = Depends(require_api_key),
 ):
     """Ultra-short path-based Q&A: curl -s $U/q/1 -d 'Hello' (or /q/groq, /q/lite, /q/fast)."""
     raw = (await request.body()).decode("utf-8", errors="replace").strip()
-    question, resolved_model, system, resolved_sid = _parse_quick_post_body(
-        raw, model=model.strip() or None, system=s, sid=sid
+    question, resolved_model, system, resolved_sid, resolved_fmt = _parse_quick_post_body(
+        raw, model=model.strip() or None, system=s, sid=sid, fmt=fmt
     )
     return await _run_quick_question(
-        request, question=question, model=resolved_model, system=system, sid=resolved_sid, stream=stream
+        request,
+        question=question,
+        model=resolved_model,
+        system=system,
+        sid=resolved_sid,
+        stream=stream,
+        fmt=resolved_fmt,
     )
 
 
@@ -774,12 +813,13 @@ async def quick_get(
     m: Optional[str] = Query(default=None, description="Short model alias or rank: 1, 2, groq, lite, fast, pro"),
     s: Optional[str] = Query(default=None, description="Optional system prompt"),
     sid: Optional[str] = Query(default=None, description="Optional session ID to preserve multi-turn context"),
+    fmt: Optional[str] = Query(default=None, description="Output format: clean (default), color (ANSI), md, raw"),
     stream: bool = Query(default=False, description="Set true/1 to stream plain text tokens in real time"),
     _: str = Depends(require_api_key),
 ):
     """Ultra-short GET Q&A: curl -G --data-urlencode 'q=...' $U/q"""
     return await _run_quick_question(
-        request, question=q, model=m, system=s, sid=sid, stream=stream
+        request, question=q, model=m, system=s, sid=sid, stream=stream, fmt=fmt
     )
 
 
@@ -790,10 +830,11 @@ async def quick_get_with_model(
     q: str = Query(..., min_length=1, description="Question text"),
     s: Optional[str] = Query(default=None, description="Optional system prompt"),
     sid: Optional[str] = Query(default=None, description="Optional session ID to preserve multi-turn context"),
+    fmt: Optional[str] = Query(default=None, description="Output format: clean (default), color (ANSI), md, raw"),
     stream: bool = Query(default=False, description="Set true/1 to stream plain text tokens in real time"),
     _: str = Depends(require_api_key),
 ):
     """Ultra-short GET path-based Q&A: curl -G --data-urlencode 'q=...' $U/q/2"""
     return await _run_quick_question(
-        request, question=q, model=model.strip() or None, system=s, sid=sid, stream=stream
+        request, question=q, model=model.strip() or None, system=s, sid=sid, stream=stream, fmt=fmt
     )

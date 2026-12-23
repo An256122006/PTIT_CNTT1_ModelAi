@@ -1355,7 +1355,8 @@ async def test_streaming_mid_response_drop_and_length_handoff_preserves_context(
             assert r2.status_code == 200
             assert r2.text == "Xin chao Viet Nam!\n"
             sent2 = json.loads(gem_route.calls[1].request.content.decode("utf-8"))
-            assert sent2["messages"][1] == {"role": "assistant", "content": "Xin"}
+            assert sent2["messages"][0]["role"] == "system"
+            assert {"role": "assistant", "content": "Xin"} in sent2["messages"]
 
 
 @pytest.mark.asyncio
@@ -1452,7 +1453,8 @@ async def test_quick_session_context_and_openrouter_toolcall_fallback():
             assert t2.status_code == 200
             assert t2.text == "Bạn tên là An.\n"
             sent = json.loads(gem_route.calls[0].request.content.decode("utf-8"))
-            assert sent["messages"] == [
+            assert sent["messages"][0]["role"] == "system"
+            assert sent["messages"][1:] == [
                 {"role": "user", "content": "Tôi tên là An"},
                 {"role": "assistant", "content": "Chào An!"},
                 {"role": "user", "content": "Tôi tên gì?"},
@@ -1559,4 +1561,91 @@ async def test_reasoning_model_exhausting_tokens_before_content_hands_off_cleanl
             assert resp.json()["choices"][0]["message"]["content"] == "Complete answer from #2"
             sent = json.loads(gem_route.calls[0].request.content.decode("utf-8"))
             assert "max_tokens" not in sent
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_quick_output_formatting_clean_color_and_md():
+    from app.config import BackendConfig, ModelAliasConfig
+    from app.formatter import format_terminal_text
+
+    sample_md = (
+        "### Giới thiệu Docker\n"
+        "**Docker** giúp đóng gói `container` nhanh.\n\n"
+        "* Nhẹ hơn **VM**\n"
+        "* Dễ deploy\n\n"
+        "| Tên | Tốc độ |\n"
+        "|---|---|\n"
+        "| Groq | **0.75s** |\n\n"
+        "```python\n"
+        "print('**keep_inside_code**')\n"
+        "```\n"
+    )
+    cleaned = format_terminal_text(sample_md, mode="clean")
+    assert "[Giới thiệu Docker]" in cleaned
+    assert "Docker giúp đóng gói container nhanh." in cleaned
+    assert "**Docker**" not in cleaned
+    assert "- Nhẹ hơn VM" in cleaned
+    assert "Groq  |  0.75s" in cleaned
+    assert "  print('**keep_inside_code**')" in cleaned
+
+    colored = format_terminal_text(sample_md, mode="color")
+    assert "\033[1;36mGiới thiệu Docker\033[0m" in colored
+    assert "\033[1mDocker\033[0m" in colored
+    assert "\033[33mcontainer\033[0m" in colored
+
+    assert format_terminal_text(sample_md, mode="md") == sample_md
+
+    # Verify /q endpoint applies fmt=clean by default and supports fmt=color / fmt=md
+    cfg = ModelsFileConfig(
+        default_model="gpt-oss-120b",
+        backends={
+            "groq": BackendConfig(
+                type="openai",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="gsk-test",
+                enabled=True,
+                discover_models=False,
+            )
+        },
+        models=[
+            ModelAliasConfig(
+                id="gpt-oss-120b",
+                backend="groq",
+                upstream_model="openai/gpt-oss-120b",
+            )
+        ],
+    )
+    settings = Settings(api_keys="sk-fmt", gemini_enabled=False, ollama_enabled=False)
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
+        return_value=httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "### Tiêu đề\n- **Ý 1**: Rõ ràng"}}]},
+        )
+    )
+
+    app = create_app(settings=settings, models_cfg=cfg)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://gateway.test",
+        ) as ac:
+            h = {"X-API-Key": "sk-fmt"}
+            r_clean = await ac.post("/q", headers=h, content="Test")
+            assert r_clean.status_code == 200
+            assert r_clean.headers["X-Format-Mode"] == "clean"
+            assert "[Tiêu đề]" in r_clean.text
+            assert "- Ý 1: Rõ ràng" in r_clean.text
+            assert "**" not in r_clean.text
+
+            r_color = await ac.post("/q", headers=h, params={"fmt": "color"}, content="Test")
+            assert r_color.status_code == 200
+            assert r_color.headers["X-Format-Mode"] == "color"
+            assert "\033[1;36mTiêu đề\033[0m" in r_color.text
+
+            r_md = await ac.post("/q", headers=h, params={"fmt": "md"}, content="Test")
+            assert r_md.status_code == 200
+            assert r_md.headers["X-Format-Mode"] == "md"
+            assert "### Tiêu đề" in r_md.text
+            assert "**Ý 1**" in r_md.text
 
