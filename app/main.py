@@ -12,7 +12,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.auth import GatewayAPIError
 from app.clients import InferenceClient
@@ -21,6 +21,7 @@ from app.continuation import ConversationSessionStore
 from app.rate_limit import SlidingWindowRateLimiter
 from app.router import ModelRouter
 from app.routes import admin, chat, health, models
+from app.web_ui import WEB_CHAT_HTML
 
 
 def _configure_logging(level: str) -> None:
@@ -98,6 +99,16 @@ def create_app(
             allow_credentials=False,
             allow_methods=["*"],
             allow_headers=["*"],
+            expose_headers=[
+                "X-Model-Used",
+                "X-Model-Backend",
+                "X-Upstream-Model",
+                "X-Fallback-From",
+                "X-Continued-By",
+                "X-Models-Chain",
+                "X-Format-Mode",
+                "X-Response-Time-Ms",
+            ],
         )
 
     @app.middleware("http")
@@ -146,11 +157,15 @@ def create_app(
             },
         )
 
-    @app.get("/", tags=["health"])
-    async def root():
+    @app.get("/", tags=["health"], response_model=None)
+    async def root(request: Request):
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/html" in accept and "application/json" not in accept:
+            return HTMLResponse(content=WEB_CHAT_HTML)
         return {
             "service": cfg.app_name,
             "version": cfg.app_version,
+            "web_ui": "/chat",
             "docs": "/docs",
             "endpoints": {
                 "health": "GET /health",
@@ -160,6 +175,10 @@ def create_app(
                 "quick_text": "POST /q or /q/{model} (e.g. /q/1, /q/ds, /q/fast)",
             },
         }
+
+    @app.get("/chat", tags=["web"], response_class=HTMLResponse)
+    async def web_chat_page():
+        return HTMLResponse(content=WEB_CHAT_HTML)
 
     app.include_router(health.router)
     app.include_router(models.router)

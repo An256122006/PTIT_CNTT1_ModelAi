@@ -1649,3 +1649,28 @@ async def test_quick_output_formatting_clean_color_and_md():
             assert "### Tiêu đề" in r_md.text
             assert "**Ý 1**" in r_md.text
 
+
+@pytest.mark.asyncio
+async def test_web_chat_ui_and_content_negotiation(client: httpx.AsyncClient):
+    # API / curl default Accept -> JSON
+    api_resp = await client.get("/")
+    assert api_resp.status_code == 200
+    assert "application/json" in api_resp.headers["content-type"]
+    assert api_resp.json()["web_ui"] == "/chat"
+
+    # Browser Accept: text/html -> Web Chat HTML UI
+    browser_resp = await client.get(
+        "/",
+        headers={"Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+    )
+    assert browser_resp.status_code == 200
+    assert "text/html" in browser_resp.headers["content-type"]
+    assert "TrongAn AI" in browser_resp.text
+    assert "/q/${encodeURIComponent(model)}?stream=1" in browser_resp.text
+
+    # Direct /chat always returns Web Chat HTML UI
+    chat_resp = await client.get("/chat")
+    assert chat_resp.status_code == 200
+    assert "text/html" in chat_resp.headers["content-type"]
+    assert "TrongAn AI" in chat_resp.text
+
